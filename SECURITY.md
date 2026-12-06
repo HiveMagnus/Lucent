@@ -9,7 +9,7 @@ Security fixes are released for the latest `0.x` version of `@hivemagnus/lucent`
 Please **do not** report security vulnerabilities through public GitHub issues.
 
 Report them privately through
-[GitHub private vulnerability reporting](https://github.com/ChefTaco/Lucent/security/advisories/new).
+[GitHub private vulnerability reporting](https://github.com/HiveMagnus/Lucent/security/advisories/new).
 Please include:
 
 - the affected version or commit
