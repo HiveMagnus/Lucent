@@ -13,7 +13,7 @@ npm test              # builds with tsc, then runs the node:test suites against 
 The hooks need the pinned Gitleaks; see [Secret scanning](#secret-scanning).
 
 Lucent is a single npm package, `@hivemagnus/lucent`: a plugin that runs inside an
-[Ardent](https://github.com/ChefTaco/Ardent) profile. The tests need no model, network or running
+[Ardent](https://github.com/HiveMagnus/Ardent) profile. The tests need no model, network or running
 Ardent; they drive the plugin with deterministic fakes. The README's
 [Local installation](README.md#local-installation) section shows how to try a local build in a
 profile.

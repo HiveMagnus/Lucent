@@ -2,7 +2,7 @@
 
 Guidance for contributors (human or AI) working on Lucent, the optional Ardent extension of the
 Hive:Magnus suite for prospective self-modeling and controlled cognitive experiments, published as
-`@hivemagnus/lucent`. It runs inside an [Ardent](https://github.com/ChefTaco/Ardent) profile as a
+`@hivemagnus/lucent`. It runs inside an [Ardent](https://github.com/HiveMagnus/Ardent) profile as a
 plugin. Ardent owns the task journal, the policy pointer, identity, tool grants and task
 cancellation; HiveMem stores private projections of development records; the operator interface is
 the Cognitive Lab in HiveXUI. This repository is public and Apache-2.0; preserve LICENSE.
