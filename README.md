@@ -1,5 +1,20 @@
 # Lucent
 
+Lucent helps Ardent operators study how an agent selects evidence and calibrates its predictions.
+
+```console
+$ npm list --depth=0
+└── @hivemagnus/lucent@0.3.2
+```
+
+**Try it on its own.** Install the package with `npm install @hivemagnus/lucent`. To run a study, [load the extension in a compatible Ardent profile](#local-installation).
+
+**In Hive 4.** Lucent runs inside Ardent on the Agent server. Operators use Cognitive Lab in Studio on Ops when the node has a reviewed package.
+
+[Hive:Magnus](https://hivemagnus.com/) · [Lucent guide](https://hivemagnus.com/guides/lucent.md)
+
+## Evidence and studies
+
 Lucent is an optional Ardent extension for studying how an agent selects evidence, testing its predictions, and carrying a scoped belief into a later task. The operator interface lives in HiveXUI under **Ardent Project Studio → Agents → Cognitive Lab**. Ardent owns the task journal and policy pointer. HiveMem stores private projections of development records.
 
 ## Try a study
