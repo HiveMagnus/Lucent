@@ -180,6 +180,15 @@ Keep three documents true in the same change:
 - `ACCEPTANCE.md` separates live observations from fixture coverage. Never describe something as
   live when only a fixture exercised it.
 
+## Stable release policy
+
+- Batch routine fixes into weekly patches and features into monthly minor releases.
+  Skip empty releases. Follow SemVer for breaking changes.
+- Expedite critical security fixes and repairs for broken installation or authentication.
+  Keep all required reviews, tests, signatures and publishing approvals.
+- Merge documentation and housekeeping to `main` without cutting a release.
+- Test exact `main` commits privately without public tags or publication. Never move release tags.
+
 ## Commits and releases
 
 Use [Conventional Commits](https://www.conventionalcommits.org/). Never overwrite a published
