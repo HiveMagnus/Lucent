@@ -7,12 +7,13 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { SqliteDatabase } from '@hivemagnus/ardent/plugin-sdk';
 import { Journal } from '../dist/journal.js';
+import { DecisionTracker } from '../dist/continuity.js';
 import { PreferenceLedger } from '../dist/preferences.js';
 const [ember, memory, port, restorePort] = process.argv.slice(2);
 if (!ember || !memory || !port || !/^\d+$/.test(port))
   throw Error('Expected Emberfold root, HiveMem root and isolated Qdrant port');
 const load = (root, f) => import(pathToFileURL(resolve(root, f)).href);
-const { sha256, selectRevisionEvidence } = await load(ember, 'packages/core/dist/index.js');
+const { sha256, selectRevisionEvidence, selectRevisionReview } = await load(ember, 'packages/core/dist/index.js');
 const { HiveMem } = await load(memory, 'sdks/typescript/dist/index.js');
 const { createHiveMemServer, InMemoryHiveMemStore, QdrantHiveMemPersistence, signToken } = await load(
   memory,
@@ -21,7 +22,7 @@ const { createHiveMemServer, InMemoryHiveMemStore, QdrantHiveMemPersistence, sig
 const url = 'http://127.0.0.1:' + port;
 const temp = mkdtempSync(join(tmpdir(), 'lucent-revisions-'));
 const secret = randomBytes(32).toString('hex');
-let store, server, client, db, ledger;
+let store, server, client, db, ledger, tracker;
 const scope = { workspace: 'default', profile: 'lab', user: 'sample', conversation: 'example', task: 'music' };
 const history = [];
 const owner = 'lab';
@@ -45,6 +46,16 @@ async function start() {
   const j = new Journal(db);
   j.setMode('observe');
   ledger = new PreferenceLedger(j, scope, host);
+  const { user, ...context } = scope;
+  tracker = new DecisionTracker(
+    j,
+    context,
+    [
+      { field: 'room', owner: user, definition: 'Room for music' },
+      { field: 'genre', owner: user, definition: 'Music genre' },
+    ],
+    { ...host, resolve: value, review: (q) => selectRevisionReview(q, history) },
+  );
 }
 async function stop() {
   if (server?.listening) {
@@ -113,6 +124,68 @@ try {
   await assert.rejects(client.getMemory(first));
   const at = await client.searchMemories('den', { as_of: priorTime });
   assert.ok(JSON.stringify(at).includes(first));
+  const change = (operation, content, extra = {}) => {
+    const sequence = history.length + 1,
+      id = 'm' + sequence;
+    history.push({ id, role: 'user', content });
+    return tracker.record({ id: scope.user, role: 'user' }, scope.user, {
+      event: id,
+      sequence,
+      effectiveAt: new Date().toISOString(),
+      changes: [
+        {
+          field: 'room',
+          operation,
+          expected: tracker.read(scope.user, 'room').head,
+          persist: true,
+          source: { message_id: id, role: 'user', source_sha256: sha256(content), start: 0, end: content.length },
+          ...extra,
+        },
+      ],
+    })[0];
+  };
+  const remote = () => ({ client, agent: owner });
+  const audit = (id) => tracker.audit(scope.user, 'room', { id, revision: undo, observed: 'kitchen' }, 2048, remote());
+  assert.equal((await audit('one')).review, null);
+  await stop();
+  await start();
+  const diagnosis = await audit('two');
+  assert.equal(diagnosis.projection, 'consistent');
+  assert.equal(diagnosis.view.value, null);
+  assert.deepEqual(
+    diagnosis.review.spans.map((s) => s.text),
+    ['den', 'kitchen', 'yes', 'undo'],
+  );
+  assert.equal(tracker.read(scope.user, 'genre').value, 'jazz');
+  const proposalRevision = diagnosis.review.previous;
+  change('restore', 'Please reinstate the previous room', { restore: proposalRevision });
+  assert.equal(tracker.read(scope.user, 'room').value, 'kitchen');
+  const republish = () => tracker.publish(scope.user, 'room', client, owner);
+  const corrected = await republish();
+  assert.equal((await client.getMemory(corrected)).content, 'kitchen');
+  for (const [op, status] of [
+    ['tentative', 'tentative'],
+    ['dispute', 'disputed'],
+    ['withdraw', 'withdrawn'],
+  ]) {
+    const revision = change(op, 'private unresolved text');
+    const ref = ledger.pending('room');
+    const id = await republish();
+    assert.deepEqual(await client.readPreference({ owner, id, revision, lineage: ref.lineage }), {
+      state: status,
+      value: null,
+    });
+    assert.equal((await client.getMemory(id)).content, '[preference ' + status + ']');
+    await assert.rejects(client.getMemory(corrected));
+  }
+  await stop();
+  await start();
+  assert.equal(tracker.read(scope.user, 'room').status, 'withdrawn');
+  assert.throws(() => change('restore', 'recover', { restore: undo }), /historical/);
+  assert.equal(tracker.read(scope.user, 'genre').value, 'jazz');
+  console.log(
+    'PASS: drift persisted across restart, verified two heads with Emberfold, matched HiveMem, required owner correction, withheld unresolved values and blocked resurrection.',
+  );
   const base = { owner, lineage: sha256('race'), content: 'one', supersedes: null, revision: sha256('original') };
   const root = await client.projectPreference(base);
   const race = await Promise.allSettled(
@@ -137,7 +210,7 @@ try {
   await start();
   await assert.rejects(client.getMemory(old.id));
   await assert.rejects(client.getMemory(winner.id, { includeHistory: true }));
-  assert.equal((await client.getMemory(restored)).content, 'den');
+  await assert.rejects(client.getMemory(restored));
   let backup = new InMemoryHiveMemStore({ snapshot });
   if (restorePort) {
     assert.match(restorePort, /^\d+$/);
@@ -149,7 +222,8 @@ try {
     assert.equal(backup.getMemory(principal, first, true).superseded_by, saved.id);
     console.log('PASS: persisted snapshot restored into a second empty Qdrant.');
   }
-  assert.equal(backup.getMemory(principal, restored).content, 'den');
+  assert.equal(backup.getMemory(principal, restored, true).content, 'den');
+  assert.throws(() => backup.getMemory(principal, restored));
   assert.throws(() => backup.getMemory(principal, winner.id, true));
   assert.throws(() => backup.getMemory({ ...principal, agentId: 'other' }, first, true));
   console.log(

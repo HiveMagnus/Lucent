@@ -155,3 +155,16 @@ The optional ledger uses the existing append-only journal. Synthetic tests cover
 The Qwen4-only series ran in the isolated lab. A controlled pilot covered eight 36-turn, four-speaker conversations. Field edits scored 247/288 joint states against 204 for full history. On eight new 48-turn conversations with five speakers, the ledger alone scored 181/384, full history 272/384 and a secondary two-tracker disagreement replay 326/384. Separate journals reopened at midpoint. Six new 60-turn scripts rotated changes and withdrawals across three field owners. A focused ledger scored 263/360 versus 173/360 for full history. It used 49,356 versus 269,941 tokens. It correctly applied all 135 field changes but lost ten previously correct fields during historical references. The 36-pair follow-up prevented four false restorations and blocked four valid ones.
 
 The original service dialogue study discarded a run with a service-key parsing defect, added regression coverage and reran from the start. On 12 original conversations a periodic refresh scored 102/247 versus 78/247 rolling and 117/247 full history. A separate field-definition experiment used 12 further transfer conversations. Definitions and retention scored 141/223 against the matched 95/223 full-history baseline. The benchmark carries the last eligible value and cannot validate retention after explicit withdrawal. Known-service variants use annotated service identity. All studies use independent contexts, data-only receipts and offline evaluation. No live decision policy changed.
+
+### Decision tracking and selective recovery
+
+A six-category Qwen4 replay falsely confirmed 24/36 historical mentions. A
+binary commitment check on the same cases reduced that to 2/36 while missing
+6/36 intentional reinstatements. It stays advisory. The integrated fixture
+reopened a disputed field, inspected only its current and selected older
+source paths, verified the private projection, accepted a new owner correction
+and then checked tentative, disputed and withdrawn states after restart.
+Withdrawal prevented resurrection and another field remained usable. A separate
+synthetic profile check exercised the session controls and the read-only observer.
+No agent reply trial, automatic preference extraction or shared memory deployment
+was enabled by these tests.

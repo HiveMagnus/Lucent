@@ -4,7 +4,7 @@ Lucent helps Ardent operators study how an agent selects evidence and calibrates
 
 ```console
 $ npm list --depth=0
-└── @hivemagnus/lucent@0.4.0
+└── @hivemagnus/lucent@0.5.0
 ```
 
 **Try it on its own.** Install the package with `npm install @hivemagnus/lucent`. To run a study, [load the extension in a compatible Ardent profile](#local-installation).
@@ -314,3 +314,50 @@ ordinary-task behavior.
 
 Ask usage questions and share examples in [Hive Discussions](https://github.com/HiveMagnus/Hive/discussions).
 For a reproducible bug, [open an issue in Lucent](https://github.com/HiveMagnus/Lucent/issues/new/choose).
+
+## Scoped decision monitoring
+
+`@hivemagnus/lucent/continuity` exports `DecisionTracker`. Instantiate it with the
+Lucent journal, a workspace/profile/conversation/task identity, field definitions
+and an evidence host. Each field has exactly one owner. Register a new scope for
+ownership changes. The host authenticates actors, verifies source permissions,
+provides `resolve` using Emberfold's `selectRevisionEvidence` and provides `review`
+using `selectRevisionReview`. See the [continuity plan](CONTINUITY_PLAN.md).
+
+- Call `definitions(owner)` to get that owner's fields. `record` accepts only
+  host-reviewed batches. `checkEarlierChoice` asks a host-provided model callback
+  for an advisory YES or NO about a known historical choice. Neither response
+  performs a write. The host must confirm intent and use an explicit restore
+  operation referencing the selected revision to reinstate an older decision.
+- Tentative, disputed and withdrawn states return no usable value. Historical
+  references and missing output do not imply withdrawal. Explicit withdrawal
+  prevents undo or restoration across that boundary. It does not delete old data.
+- Call `audit` with a distinct observation ID, the expected decision revision,
+  an independently observed value and an evidence budget. A match clears the
+  first discrepancy. Two consecutive discrepancies quarantine that field and
+  trigger review of only the current and selected preceding evidence. Optional
+  HiveMem reads require an already acknowledged authorized projection. A memory
+  match does not settle a conflict. Only a fresh owner decision resets a latched
+  review. A caller should never reuse an old projection to suppress a quarantine.
+- The private projection path accepts explicit unsettled statuses when supported
+  by the server and the host permits persistence. It sends value-free markers.
+  Existing question events remain local. Resolve outstanding acknowledgements
+  before advancing an interrupted projection across a withdrawal boundary.
+
+The optional recipes in `integrations/continuity` are source-checkout adapters.
+Build Lucent and Emberfold, stage with `node scripts/build-continuity-adapters.mjs
+../Emberfold output/adapter` and run `node scripts/check-continuity-adapters.mjs
+output/adapter`. No adapters are installed automatically.
+
+### Reviewing a topic
+
+Use `TopicReview` from `@hivemagnus/lucent/topic-review` with a scoped
+`DecisionTracker`. The topic index and current heads stay separate from
+explicit, cited history search. Search is limited to the authorized field's
+current and previous evidence. A host can call `stage` after a review latch
+with a token budget and abort signal. Only existing, verified revisions can be
+proposed. The queue holds up to 64 references in memory and cannot write a
+decision until the host supplies an authenticated owner approval and a new
+source. Dismissal never silently restores a disputed choice. An intervening
+change or revoked source prevents approval. Never accept an actor ID or an
+approval command supplied by a model.

@@ -544,3 +544,26 @@ node scripts/score-reaffirm.mjs "$B/reaffirm" > "$B/reaffirm/report.json"
 Treat KEEP as no change. UNDO or SET of the named previous value proposes restoration. Mark everything else as an unusable response. The simulated selective path requests confirmation only upon proposed restoration. Measure both correct per pair, false restorations, true reversals preserved and the cost of serial confirmation. Invalid results fail. This is a diagnostic branch without live approval or execution authority. Do not retrospectively substitute these calls into the earlier 60-turn trajectories.
 
 The service report also includes a post hoc full-history control with the same retention rule and no field definitions. The original score file is retained separately. Do not infer that retaining an older value is appropriate when the user has explicitly withdrawn it.
+
+### Advisory historical-reference checks
+
+The decision study reuses the historical-reference pairs and adds four probes each
+for tentative, disputed, withdrawn and ambiguous language. Supply a private packet
+with opaque id, owner-bound field definition and statement containing current value,
+candidate and message. Only the evaluator holds the labels. The second test
+asks only whether the earlier candidate was recommitted. The binary NO category
+collapses all other outcomes. Compare false confirmations and missed legitimate
+choices instead of comparing raw accuracy across different classification tasks.
+
+```sh
+# Isolated workers with their own packets and receipts
+node scripts/decision-worker.mjs questions.json rows.jsonl
+node scripts/commitment-worker.mjs questions.json rows.jsonl
+# Evaluator
+node scripts/score-decision.mjs "$B/decision"
+node scripts/score-decision.mjs "$B/commitment" binary
+```
+
+Both tests are diagnostic. The six-way prompt is outside the operating path.
+The binary helper cannot write a revision or grant permission. No trial was
+promoted from these results.
