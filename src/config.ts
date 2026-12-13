@@ -13,13 +13,13 @@ const envName = z.string().regex(/^[A-Z_][A-Z0-9_]{0,127}$/u);
 
 export const familySchema = z.union([
   familyName,
-  z
-    .object({ name: familyName, prefixes: z.array(z.string().min(1).max(200)).min(1).max(8) })
-    .strict(),
+  z.object({ name: familyName, prefixes: z.array(z.string().min(1).max(200)).min(1).max(8) }).strict(),
 ]);
 export const lucentSettingsSchema = z
   .object({
     /** Task families (belief and strategy scopes). Strings use the built-in matchers; objects add prompt prefixes. */
+    adaptive: z.boolean().default(false),
+    workspace_assay: z.boolean().default(false),
     families: z.array(familySchema).min(1).max(16).optional(),
     sampling: z
       .object({
@@ -51,7 +51,12 @@ export const lucentSettingsSchema = z
         /** A prospective success probability below this asks for a second pass (advise and above). */
         reconsider_below: rate.default(0.35),
         /** How long a discrepancy keeps informing regulation. */
-        lookback_hours: z.number().int().min(1).max(24 * 90).default(72),
+        lookback_hours: z
+          .number()
+          .int()
+          .min(1)
+          .max(24 * 90)
+          .default(72),
       })
       .strict()
       .prefault({}),
@@ -85,7 +90,11 @@ export const lucentSettingsSchema = z
       .prefault({}),
     /** Screen model, preferably a different model than the agent's. Uses the llama.cpp-compatible client. */
     screen: z
-      .object({ base_url: z.string().url().max(500), model: z.string().min(1).max(200), api_key_env: envName.optional() })
+      .object({
+        base_url: z.string().url().max(500),
+        model: z.string().min(1).max(200),
+        api_key_env: envName.optional(),
+      })
       .strict()
       .optional(),
   })

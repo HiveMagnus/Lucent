@@ -63,25 +63,42 @@ export async function reflect(deps: ReflectionDeps) {
   };
   if (mode === 'off' || !settings.valid || !settings.reflection) return { ...summary, status: 'off' };
   const last = journal.lastEvent(reflectionRun, 'reflection');
-  const through = last ? (reflectionCursor.safeParse(last.data).data?.through ?? 0) : 0;
-  const fresh = journal.discrepancies({ after: through }, 200).reverse();
+  const progress = journal.lastEvent(reflectionRun, 'reflection_progress');
+  const through = Math.max(
+    ...[last, progress].map((event) => reflectionCursor.safeParse(event?.data).data?.through ?? 0),
+  );
+  const fresh = journal.discrepancies({ after: through }, 200);
+  const available = fresh.length;
+  let processed = 0;
   if (!fresh.length) {
     journal.append(reflectionRun, 'reflection', { ...summary, status: 'no-new-discrepancies', through });
     return { ...summary, status: 'no-new-discrepancies' };
   }
-  const nextThrough = Math.max(through, ...fresh.map((d) => d.cursor));
-  const groups = new Map<string, typeof fresh>();
-  for (const d of fresh) {
-    if (!beliefs.scopes.includes(d.family)) continue;
-    const key = JSON.stringify([d.owner, d.family, d.model]);
-    groups.set(key, [...(groups.get(key) ?? []), d]);
-  }
-  const ordered = [...groups.entries()].sort((a, b) => b[1].length - a[1].length).slice(0, settings.reflection.max_hypotheses);
-  for (const [key, rows] of ordered) {
+  let nextThrough = through;
+  // Consume a contiguous prefix only. The first deferred group stays at the head.
+  const groupKey = (d: (typeof fresh)[number]) => JSON.stringify([d.owner, d.family, d.model]);
+  let count = 0;
+  while (fresh.length) {
+    const first = fresh[0]!;
+    if (journal.superseded(first.evidence)) {
+      nextThrough = fresh.shift()!.cursor;
+      summary.skipped.push({ family: first.family, reason: 'superseded' });
+      continue;
+    }
+    if (!beliefs.scopes.includes(first.family)) {
+      nextThrough = fresh.shift()!.cursor;
+      summary.skipped.push({ family: first.family, reason: 'outside-scope' });
+      continue;
+    }
+    if (count++ >= settings.reflection.max_hypotheses) break;
+    const key = groupKey(first);
+    const rows: typeof fresh = [];
+    while (fresh.length && rows.length < 12 && groupKey(fresh[0]!) === key && !journal.superseded(fresh[0]!.evidence))
+      rows.push(fresh.shift()!);
     const [owner, family, model] = JSON.parse(key) as [string, string, string];
     if (!deps.infer) {
       summary.skipped.push({ family, reason: 'no-inference' });
-      continue;
+      break;
     }
     if (!journal.reserve('reflection_calls', settings.budgets.reflection_calls_per_day, 1, deps.now)) {
       summary.skipped.push({ family, reason: 'budget-exhausted' });
@@ -107,8 +124,11 @@ export async function reflect(deps: ReflectionDeps) {
       parsed = reply.parse(JSON.parse(text.slice(start, end + 1)));
     } catch {
       summary.skipped.push({ family, reason: 'invalid-reply' });
-      continue;
+      break;
     }
+    if (journal.state().mode !== mode || deps.signal.aborted) break;
+    nextThrough = rows.at(-1)!.cursor;
+    processed += rows.length;
     if ('insufficient' in parsed) {
       summary.skipped.push({ family, reason: 'insufficient-evidence' });
       continue;
@@ -169,10 +189,17 @@ export async function reflect(deps: ReflectionDeps) {
       entry.study = 'no study design for this family';
       continue;
     }
+    if (journal.state().mode !== mode || deps.signal.aborted) {
+      entry.study = 'deferred: mode changed or cancelled';
+      break;
+    }
     const request = randomUUID();
     // Pre-register the test before any trial exists, under the request id the study will resolve.
-    const registered = beliefs.registerTest(belief.revision, request, id);
-    journal.queueStudy({ id: request, owner, model, family, belief: registered.lineage, strategy, hypothesis });
+    journal.db.transaction(() => {
+      const registered = beliefs.registerTest(belief.revision, request, id);
+      journal.queueStudy({ id: request, owner, model, family, belief: registered.lineage, strategy, hypothesis });
+      journal.append(reflectionRun, 'reflection_progress', { through: nextThrough, request });
+    })();
     entry.study = { request, suite: studyFamilies[family], status: 'queued' };
     if (settings.reflection.launch_studies && deps.launch) {
       if (!journal.reserve('study_launches', settings.budgets.study_launches_per_day, 1, deps.now))
@@ -180,6 +207,12 @@ export async function reflect(deps: ReflectionDeps) {
       else (entry.study as Record<string, unknown>).launch = deps.launch({ id: request, owner }) ?? 'not-started';
     }
   }
-  journal.append(reflectionRun, 'reflection', { ...summary, status: 'completed', through: nextThrough, discrepancies: fresh.length });
-  return { ...summary, status: 'completed', discrepancies: fresh.length };
+  journal.append(reflectionRun, 'reflection', {
+    ...summary,
+    status: 'completed',
+    through: nextThrough,
+    discrepancies: processed,
+    available,
+  });
+  return { ...summary, status: 'completed', discrepancies: processed, available };
 }

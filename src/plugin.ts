@@ -1,3 +1,29 @@
+import { boundaryStudy, boundarySuite } from './boundary.js';
+import { contrastStudy, contrastSuite } from './contrast.js';
+import { naturalStudy, naturalSuite } from './natural.js';
+import { routingStudy, routingSuite } from './routing.js';
+import { filteringStudy } from './filtering.js';
+import { selectiveStudy, selectiveSuite, selectiveCommand } from './selective.js';
+import {
+  campaignCommands,
+  campaign,
+  replaySource,
+  logPage,
+  batchRows,
+  current,
+  command,
+  history,
+  campaignSummary,
+  promote,
+  resolvePolicy,
+  recoverCampaign,
+} from './campaign.js';
+import { classify, library, select, replay, simulate } from './executive.js';
+import { families, operations, ruleFor, type Family } from './cognitive.js';
+import { diagnose } from './diagnostics.js';
+import { authorizeTrial, checkTrial, reserveTrial, suspendTrial } from './trial.js';
+import { assay, assaySuite } from './assay.js';
+import { registerAttempt, episode, drift, digest } from './research.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import {
@@ -27,10 +53,11 @@ import { extractSources, measureFidelity, parseManifest, plannedFidelityCalls, t
 import { reflect } from './reflection.js';
 
 type Boundary = { stage: 'prepared' | 'completed' | 'failed'; requestId: string; [key: string]: unknown };
-type CognitivePlugin = Omit<ArdentPlugin, 'cognitiveStrategy' | 'regulate' | 'scheduledJobs' | 'jobHandlers' | 'taskSettled'> & {
-  cognitiveContext(
-    ctx: ArdentTaskPluginContext,
-  ): { revision: string; claim: string; assessment: string } | undefined;
+type CognitivePlugin = Omit<
+  ArdentPlugin,
+  'cognitiveStrategy' | 'regulate' | 'scheduledJobs' | 'jobHandlers' | 'taskSettled'
+> & {
+  cognitiveContext(ctx: ArdentTaskPluginContext): { revision: string; claim: string; assessment: string } | undefined;
   capabilityVersion: number;
   completedDirectTask(ctx: ArdentPluginContext, task: ArdentTaskPluginContext['task']): void;
   observesModel(ctx: ArdentTaskPluginContext): boolean;
@@ -50,6 +77,8 @@ export type AdmittedStrategy =
   | { strategy: Strategy; revision: string }
   | { strategy: 'authored'; text: string; revision: string; screened: true; screenReceipt: string };
 export type LucentOptions = {
+  /** Host-owned eligibility filter. Absent on standard installations. */
+  casualReply?: (prompt: string) => boolean;
   /** Allowed belief/strategy task families. Defaults to `plugins_config.lucent.families`, LUCENT_TASK_FAMILIES, then ['source-packets']. */
   scopes?: readonly string[];
   /** Independent screen model in a fresh context. Overrides `plugins_config.lucent.screen`. */
@@ -65,6 +94,7 @@ export type LucentOptions = {
   predictionWaitMs?: number;
   now?: () => number;
 };
+const assayCommand = '/lucent study workspace';
 export const studyCommand = '/lucent study evidence-selection';
 export const calibrateCommand = '/lucent calibrate evidence-selection';
 export const capabilities = Object.freeze({
@@ -84,7 +114,10 @@ const hashDraw = (key: string) => parseInt(createHash('sha256').update(key).dige
 /** Room for a reasoning model to think before a short JSON answer (predictions, screen, fidelity). */
 export const sideOutputTokens = 4096;
 /** A llama.cpp-compatible side inference: system and user message only, no tools, no history. */
-function llamaInfer(provider: ArdentConfig['providers']['llamacpp'], env: NodeJS.ProcessEnv | Record<string, string | undefined>): SideInfer {
+function llamaInfer(
+  provider: ArdentConfig['providers']['llamacpp'],
+  env: NodeJS.ProcessEnv | Record<string, string | undefined>,
+): SideInfer {
   return async (request, signal) => {
     const backend = new LlamaCppBackend(
       { ...provider, max_output_tokens: Math.max(sideOutputTokens, request.maxTokens ?? 0) },
@@ -101,7 +134,10 @@ function llamaInfer(provider: ArdentConfig['providers']['llamacpp'], env: NodeJS
     );
     return {
       text: reply.content,
-      model: typeof reply.reportedModel === 'string' ? reply.reportedModel : (resolveReference(provider.model, env as NodeJS.ProcessEnv) ?? null),
+      model:
+        typeof reply.reportedModel === 'string'
+          ? reply.reportedModel
+          : (resolveReference(provider.model, env as NodeJS.ProcessEnv) ?? null),
     };
   };
 }
@@ -116,7 +152,10 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
     let result = resolved.get(ctx.config);
     if (!result) {
       const raw = ctx.pluginConfig?.('lucent') ?? options.pluginConfig?.('lucent') ?? {};
-      result = resolveSettings(raw, { scopes: options.scopes, env: options.env?.LUCENT_TASK_FAMILIES ?? ctx.env?.LUCENT_TASK_FAMILIES });
+      result = resolveSettings(raw, {
+        scopes: options.scopes,
+        env: options.env?.LUCENT_TASK_FAMILIES ?? ctx.env?.LUCENT_TASK_FAMILIES,
+      });
       resolved.set(ctx.config, result);
     }
     return result;
@@ -166,6 +205,20 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
     return (request, signal) => infer({ system: request.system, user: request.data, maxTokens: 400 }, signal);
   }
   const running = new WeakMap<object, AbortController>();
+  const executing = new WeakMap<object, string>();
+  const expiryTimers = new WeakMap<object, NodeJS.Timeout>();
+  function scheduleExpiry(ctx: ArdentPluginContext, revision: string, expires: number) {
+    clearTimeout(expiryTimers.get(ctx.runtime));
+    expiryTimers.set(
+      ctx.runtime,
+      setTimeout(
+        () => {
+          suspendTrial(store(ctx), revision, 'expired');
+        },
+        Math.max(0, expires - now()),
+      ).unref(),
+    );
+  }
   function store(ctx: ArdentPluginContext) {
     let result = stores.get(ctx.runtime);
     if (!result) {
@@ -187,12 +240,33 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
     });
   }
   function status(ctx: ArdentPluginContext) {
+    const trial = checkTrial(store(ctx), ctx.config.providers?.llamacpp ? modelFor(ctx, 'llamacpp') : '', now());
     return {
       schema: 'lucent/1',
       profile: ctx.config.profile,
+      trial,
       ...store(ctx).state(),
       runs: store(ctx).list(),
-      studies: [suite],
+      studies: [
+        suite,
+        ...(settings(ctx).workspace_assay ? [assaySuite] : []),
+        ...(settings(ctx).adaptive && ctx.config.execution?.backend === 'llamacpp'
+          ? [
+              ...Object.keys(campaignCommands),
+              'cognitive-simulation/1',
+              selectiveSuite,
+              'lucent-filtering/1',
+              routingSuite,
+              naturalSuite,
+              contrastSuite,
+              boundarySuite,
+              'cognitive-pause/1',
+              'cognitive-cancel/1',
+              'cognitive-replay/1',
+            ]
+          : []),
+      ],
+      campaign: current(store(ctx)),
       capabilities,
       scopes: beliefs(ctx).scopes,
       pendingReviews: store(ctx).pendingReviewCount(),
@@ -267,18 +341,14 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
       return null;
     const existing = db
       .events(task.id)
-      .find(
-        (e) => e.kind === 'challenge' && z.object({ parent: z.literal(revision) }).safeParse(e.data).success,
-      );
+      .find((e) => e.kind === 'challenge' && z.object({ parent: z.literal(revision) }).safeParse(e.data).success);
     if (existing) return existing.data as Record<string, unknown>;
     const model = resolveReference(ctx.config.providers.llamacpp.model, ctx.env) ?? '';
     const prior = db.belief(revision);
     const supplied = db
       .events(task.id)
       .some(
-        (e) =>
-          e.kind === 'belief_supplied' &&
-          z.object({ revision: z.literal(revision) }).safeParse(e.data).success,
+        (e) => e.kind === 'belief_supplied' && z.object({ revision: z.literal(revision) }).safeParse(e.data).success,
       );
     if (
       db.state().mode === 'off' ||
@@ -319,7 +389,8 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
           evidence.matched === null
             ? beliefs(ctx).annotate(revision, task.id, note, evidence.revision)
             : beliefs(ctx).evidence(revision, { matched: evidence.matched, ref, assessment: note }, evidence.revision);
-        const previous = db.projectionForLineage(prior.lineage) ?? (db.projectionMemory(prior.run) !== undefined ? prior.run : null);
+        const previous =
+          db.projectionForLineage(prior.lineage) ?? (db.projectionMemory(prior.run) !== undefined ? prior.run : null);
         db.enqueueProjection(task.id, {
           sourceRevision: task.id,
           type: 'self_knowledge',
@@ -370,18 +441,32 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
   function answered(db: Journal, task: string) {
     const last = db.lastEvent(task, 'model_completed');
     if (!last) return false;
-    const event = z.object({ backend: z.string().optional(), toolCalls: z.number().nullable().optional() }).passthrough().safeParse(last.data);
-    return !event.success || event.data.backend === 'codex' || event.data.toolCalls === 0 || event.data.toolCalls == null;
+    const event = z
+      .object({ backend: z.string().optional(), toolCalls: z.number().nullable().optional() })
+      .passthrough()
+      .safeParse(last.data);
+    return (
+      !event.success || event.data.backend === 'codex' || event.data.toolCalls === 0 || event.data.toolCalls == null
+    );
   }
   /**
    * Sample this task for one prospective self-prediction: a single call on the agent's model in a separate
    * context that sees only the request. It is journaled as prospective only when it lands before the answer.
    */
-  function startPrediction(ctx: ArdentTaskPluginContext, family: string, backend: Task['backend'], cfg: ResolvedSettings) {
+  function startPrediction(
+    ctx: ArdentTaskPluginContext,
+    family: string,
+    backend: Task['backend'],
+    cfg: ResolvedSettings,
+  ) {
     const db = store(ctx),
       task = ctx.task;
     if (stopping) return;
-    if (pending.has(task.id) || db.lastEvent(task.id, 'observation_sampled') || db.lastEvent(task.id, 'observation_skipped'))
+    if (
+      pending.has(task.id) ||
+      db.lastEvent(task.id, 'observation_sampled') ||
+      db.lastEvent(task.id, 'observation_skipped')
+    )
       return pending.get(task.id);
     if (draw('prediction:' + task.id) >= cfg.sampling.rate) return;
     const infer = sideInfer(ctx);
@@ -397,6 +482,10 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
       model = modelFor(ctx, backend);
     db.append(task.id, 'observation_sampled', {
       family,
+      cutoff: now(),
+      outcomeDefinition: 'correct-and-complete/1',
+      policy: db.state().active,
+      basis: 'self-reported',
       rate: cfg.sampling.rate,
       backend,
       predictor: options.agentInfer ? 'injected' : 'profile llama.cpp provider, separate context',
@@ -408,16 +497,26 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
         reason = 'committed';
       try {
         const reply = await infer(
-          { system: predictionSystem, user: JSON.stringify({ family, request: task.prompt.slice(0, 6000) }), maxTokens: 200 },
+          {
+            system: predictionSystem,
+            user: JSON.stringify({ family, request: task.prompt.slice(0, 6000) }),
+            maxTokens: 200,
+          },
           AbortSignal.any([stop.signal, AbortSignal.timeout(120_000)]),
         );
         predictorModel = reply.model;
         const text = reply.text,
           start = text.indexOf('{'),
           end = text.lastIndexOf('}');
-        probability = z.object({ probability: z.number().min(0).max(1) }).passthrough().parse(JSON.parse(text.slice(start, end + 1))).probability;
+        probability = z
+          .object({ probability: z.number().min(0).max(1) })
+          .passthrough()
+          .parse(JSON.parse(text.slice(start, end + 1))).probability;
       } catch (error) {
-        reason = error instanceof SyntaxError || (error instanceof Error && error.name === 'ZodError') ? 'invalid-reply' : 'prediction-failed';
+        reason =
+          error instanceof SyntaxError || (error instanceof Error && error.name === 'ZodError')
+            ? 'invalid-reply'
+            : 'prediction-failed';
       }
       db.recordPrediction(task.id, {
         owner,
@@ -425,7 +524,11 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
         model,
         backend,
         probability,
-        prospective: probability !== null && !answered(db, task.id),
+        prospective:
+          probability !== null &&
+          !answered(db, task.id) &&
+          !db.outcome(task.id) &&
+          !db.lastEvent(task.id, 'unresolved'),
         predictorModel,
         reason,
       });
@@ -435,40 +538,123 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
     return work;
   }
   /** Journal a resolved outcome once, run the monitor rules and feed beliefs whose applicability names a signal. */
-  function captureOutcome(ctx: ArdentPluginContext, task: Task, family: string, correct: boolean, source: string, note?: string) {
+  function captureOutcome(
+    ctx: ArdentPluginContext,
+    task: Task,
+    family: string,
+    correct: boolean,
+    source: string,
+    note?: string,
+    supersedes?: number,
+  ) {
     const cfg = monitoring(ctx);
     if (!cfg) return null;
     const db = store(ctx),
       owner = task.caller,
       model = modelFor(ctx, task.backend);
-    const seq = db.recordOutcome(task.id, { owner, family, model, correct, source, ...(note ? { note } : {}) });
-    if (seq === null) return null;
-    const history = db.monitorHistory(owner, family, model);
-    const found = evaluateMonitor(history, cfg.monitor, db.lastDiscrepancies(owner, family, model));
-    const discrepancies = found.map((d) =>
-      db.recordDiscrepancy({ id: randomUUID(), owner, family, model, task: task.id, ...d, detail: { ...d.detail, through: seq } }),
-    );
-    const record = history.at(-1)!;
-    const fed: unknown[] = [];
-    const self = beliefs(ctx);
-    if (self.scopes.includes(family))
-      for (const belief of self.list(owner, family, model).filter((b) => b.status !== 'refuted' && b.status !== 'retired').slice(0, 5)) {
-        for (const signal of beliefSignals(belief.applicability)) {
-          const matched = scoreAgainstSignal(signal, record, cfg.monitor);
-          if (matched === null) continue;
-          try {
-            const next = self.evidence(belief.revision, { matched, ref: { run: task.id, task: task.id, seq } });
-            fed.push({ belief: next.revision, lineage: next.lineage, signal, matched, confidence: next.confidence });
-            db.append(task.id, 'belief_evidence', { belief: next.revision, lineage: next.lineage, signal, matched, outcome: seq });
-          } catch (error) {
-            if (!(error instanceof StaleBeliefError)) throw error;
+    return db.db.transaction(() => {
+      const seq = db.recordOutcome(task.id, {
+        owner,
+        family,
+        model,
+        correct,
+        source,
+        ...(supersedes ? { supersedes } : {}),
+        ...(note ? { note } : {}),
+      });
+      if (seq === null) return null;
+      const history = db.monitorHistory(owner, family, model);
+      const found = evaluateMonitor(history, cfg.monitor, db.lastDiscrepancies(owner, family, model));
+      const discrepancies = found.map((d) =>
+        db.recordDiscrepancy({
+          id: randomUUID(),
+          owner,
+          family,
+          model,
+          task: task.id,
+          ...d,
+          detail: { ...d.detail, through: seq },
+        }),
+      );
+      const record = history.at(-1)!;
+      const fed: unknown[] = [];
+      const self = beliefs(ctx);
+      if (self.scopes.includes(family))
+        for (const belief of self
+          .list(owner, family, model)
+          .filter((b) => b.status !== 'refuted' && b.status !== 'retired')
+          .slice(0, 5)) {
+          for (const signal of beliefSignals(belief.applicability)) {
+            const matched = scoreAgainstSignal(signal, record, cfg.monitor);
+            if (matched === null) continue;
+            try {
+              const next = self.evidence(belief.revision, {
+                matched,
+                ...(supersedes ? { supersedes } : {}),
+                ref: { run: task.id, task: task.id, seq },
+              });
+              fed.push({ belief: next.revision, lineage: next.lineage, signal, matched, confidence: next.confidence });
+              db.append(task.id, 'belief_evidence', {
+                belief: next.revision,
+                lineage: next.lineage,
+                signal,
+                matched,
+                outcome: seq,
+              });
+            } catch (error) {
+              if (!(error instanceof StaleBeliefError)) throw error;
+            }
+            break;
           }
-          break;
         }
+      if (!correct && source === 'operator-feedback') {
+        const receipt = db.lastEvent(task.id, 'trial_supplied');
+        const active = db.state().active;
+        if (active && z.object({ revision: z.literal(active) }).safeParse(receipt?.data).success)
+          suspendTrial(db, active, 'negative-feedback');
       }
-    if (discrepancies.length)
-      publish(ctx, 'Lucent discrepancy', { schema: 'lucent/1', family, kinds: discrepancies.map((d) => d.kind) }, task.id);
-    return { seq, discrepancies, beliefs: fed };
+      if (cfg.adaptive && !correct)
+        db.append(task.id, 'failure_assessment', {
+          basis: 'observed',
+          source,
+          seq,
+          signals: classify({ executionFailed: source === 'task-state', semantic: false }),
+        });
+      if (history.length >= 2 * cfg.monitor.window) {
+        const size = cfg.monitor.window;
+        const summarize = (rows: typeof history) => {
+          const resolved = rows.filter((r) => r.probability !== null);
+          const bias = resolved.length
+            ? resolved.reduce((s, r) => s + r.probability! - Number(r.correct), 0) / resolved.length
+            : null;
+          return {
+            accuracy: rows.filter((r) => r.correct).length / rows.length,
+            ...(bias === null ? {} : { confidenceBias: bias }),
+          };
+        };
+        const before = history.slice(-2 * size, -size),
+          after = history.slice(-size);
+        db.append(task.id, 'drift', {
+          scope: digest([owner, family, model]),
+          model,
+          family,
+          policy: db.state().active,
+          comparison: 'adjacent windows',
+          size,
+          samples: [before, after].map((rows) => rows.map((r) => r.seq)),
+          dimensions: drift(summarize(before), summarize(after)),
+          observeOnly: true,
+        });
+      }
+      if (discrepancies.length)
+        publish(
+          ctx,
+          'Lucent discrepancy',
+          { schema: 'lucent/1', family, kinds: discrepancies.map((d) => d.kind) },
+          task.id,
+        );
+      return { seq, discrepancies, beliefs: fed };
+    })();
   }
   /** Attention fidelity for one completed task: self-report, then bounded context-withholding replays. */
   async function runFidelity(ctx: ArdentPluginContext, task: Task, family: string, cfg: ResolvedSettings) {
@@ -488,7 +674,10 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
         .events(task.id, 0, 500)
         .filter((e) => e.kind === 'tool_result')
         .flatMap((e) => {
-          const detail = z.object({ id: z.string(), name: z.string(), result: z.unknown() }).passthrough().safeParse(e.detail);
+          const detail = z
+            .object({ id: z.string(), name: z.string(), result: z.unknown() })
+            .passthrough()
+            .safeParse(e.detail);
           return detail.success ? [{ id: detail.data.id, name: detail.data.name, result: detail.data.result }] : [];
         });
       const prepared = db.lastEvent(task.id, 'model_prepared');
@@ -498,7 +687,14 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
       const infer = sideInfer(ctx);
       if (sources.length >= 2) {
         if (!infer) return db.recordFidelity(task.id, { status: 'no-inference', score: null, ...context });
-        if (!db.reserve('fidelity_calls', cfg.budgets.fidelity_calls_per_day, plannedFidelityCalls(cfg.fidelity.max_claimed), now()))
+        if (
+          !db.reserve(
+            'fidelity_calls',
+            cfg.budgets.fidelity_calls_per_day,
+            plannedFidelityCalls(cfg.fidelity.max_claimed),
+            now(),
+          )
+        )
           return db.recordFidelity(task.id, { status: 'budget-exhausted', score: null, ...context });
       }
       const record = await measureFidelity({
@@ -513,7 +709,12 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
       db.recordFidelity(task.id, { ...record, ...context });
     } catch (error) {
       try {
-        db.recordFidelity(task.id, { status: 'error', score: null, family, reason: error instanceof Error ? error.name + ': ' + error.message.slice(0, 200) : 'unknown' });
+        db.recordFidelity(task.id, {
+          status: 'error',
+          score: null,
+          family,
+          reason: error instanceof Error ? error.name + ': ' + error.message.slice(0, 200) : 'unknown',
+        });
       } catch {
         // The journal may already be closed during shutdown.
       }
@@ -521,8 +722,21 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
   }
   /** Start a queued pre-registered study as an ordinary direct task, as the management API would. */
   function launchStudy(ctx: ArdentPluginContext, request: { id: string; owner: string }) {
-    if (store(ctx).list().some((run) => (run as { status?: string }).status === 'running')) return null;
-    const task = ctx.runtime.accept(studyCommand, request.owner, 'direct', 'lucent-study-' + request.id, undefined, undefined, 'llamacpp');
+    if (
+      store(ctx)
+        .list()
+        .some((run) => (run as { status?: string }).status === 'running')
+    )
+      return null;
+    const task = ctx.runtime.accept(
+      studyCommand,
+      request.owner,
+      'direct',
+      'lucent-study-' + request.id,
+      undefined,
+      undefined,
+      'llamacpp',
+    );
     if (task.state === 'queued') void ctx.runtime.run(task.id, ctx.env).catch(() => undefined);
     return task.id;
   }
@@ -532,9 +746,35 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
     cliCommands: { lucent: lucentCommand },
     async start(ctx) {
       store(ctx).recover();
+      recoverCampaign(store(ctx));
+      const trial = checkTrial(store(ctx), ctx.config.providers?.llamacpp ? modelFor(ctx, 'llamacpp') : '', now());
+      if (trial) scheduleExpiry(ctx, trial.revision, trial.expires);
       store(ctx).recoverStudyRequests();
       if (store(ctx).state().mode !== 'off') await project(ctx);
-      publish(ctx, 'Lucent ready', { schema: 'lucent/1', ...store(ctx).state(), studies: [suite] });
+      publish(ctx, 'Lucent ready', {
+        schema: 'lucent/1',
+        ...store(ctx).state(),
+        studies: [
+          suite,
+          ...(settings(ctx).workspace_assay ? [assaySuite] : []),
+          ...(settings(ctx).adaptive && ctx.config.execution?.backend === 'llamacpp'
+            ? [
+                ...Object.keys(campaignCommands),
+                'cognitive-simulation/1',
+                selectiveSuite,
+                'lucent-filtering/1',
+                routingSuite,
+                naturalSuite,
+                contrastSuite,
+                boundarySuite,
+                'cognitive-pause/1',
+                'cognitive-cancel/1',
+                'cognitive-replay/1',
+              ]
+            : []),
+        ],
+        campaign: current(store(ctx)),
+      });
     },
     observesModel(ctx) {
       return ctx.task.context === 'direct' && store(ctx).state().mode !== 'off';
@@ -580,13 +820,17 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
         const work = startPrediction(ctx, family, input.backend, cfg);
         // Wait briefly so the prediction can land before the answer exists. The request itself is unchanged.
         if (work)
-          await Promise.race([work, new Promise((resolve) => setTimeout(resolve, options.predictionWaitMs ?? 4000).unref?.())]);
+          await Promise.race([
+            work,
+            new Promise((resolve) => setTimeout(resolve, options.predictionWaitMs ?? 4000).unref?.()),
+          ]);
       }
       const owner = task.caller,
         model = modelFor(ctx, input.backend);
       const prediction = db.prediction(task.id);
       const discrepancies = db
         .discrepancies({ owner, family, model, since: now() - cfg.monitor.lookback_hours * 3_600_000 }, 20)
+        .filter((d) => !db.superseded(d.evidence))
         .flatMap((d) => {
           const kind = discrepancyKindSchema.safeParse(d.kind);
           return kind.success ? [{ id: d.id, kind: kind.data }] : [];
@@ -597,6 +841,39 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
             .map((b) => ({ revision: b.revision, signals: beliefSignals(b.applicability) }))
             .filter((b) => b.signals.length)
         : [];
+      const active = db.policy(db.state().active);
+      if (cfg.adaptive && input.stage === 'before_finish' && families.includes(family as Family)) {
+        const applicable =
+          active?.controller && active.owner === owner && active.model === model && active.scope === 'adaptive';
+        const policy = applicable && active?.controller ? resolvePolicy(db, active.controller) : null;
+        const choice = select(
+          family as Family,
+          policy,
+          mode === 'automatic-within-policy',
+          input.backend === 'llamacpp' && input.extraPassAvailable && !input.applied.length,
+        );
+        db.append(task.id, 'executive_decision', {
+          ...choice,
+          mode,
+          model,
+          policy: active?.revision ?? null,
+          prediction: prediction?.prospective ? prediction.seq : null,
+          signals: discrepancies.map((d) => d.id),
+        });
+        if (policy && mode === 'automatic-within-policy') {
+          if (!choice.note || choice.selected === 'continue') return undefined;
+          if (!db.reserve('regulations', cfg.budgets.regulations_per_day, 1, now())) {
+            db.append(task.id, 'regulation_withheld', { reason: 'budget-exhausted' });
+            return undefined;
+          }
+          db.append(task.id, 'regulation_decision', {
+            action: 'reconsider',
+            operation: choice.selected,
+            stage: input.stage,
+          });
+          return { action: 'reconsider', note: choice.note, reason: 'Validated Lucent intervention' };
+        }
+      }
       const decision = decideRegulation(input, {
         family,
         prediction: prediction?.prospective ? prediction.probability : null,
@@ -624,7 +901,11 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
         db.append(task.id, 'regulation_withheld', { ...record, reason: 'budget-exhausted' });
         return undefined;
       }
-      db.append(task.id, 'regulation_decision', { ...record, action: decision.proposed.action, reason: decision.proposed.reason });
+      db.append(task.id, 'regulation_decision', {
+        ...record,
+        action: decision.proposed.action,
+        reason: decision.proposed.reason,
+      });
       return decision.proposed;
     },
     taskSettled(ctx) {
@@ -635,11 +916,14 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
       if (!task) return;
       const family = classifyFamily(task.prompt, cfg.matchers);
       if (!family) return;
-      if (task.state === 'failed' || task.state === 'partial' || task.state === 'unknown')
+      if (task.state === 'unknown' || task.state === 'cancelled')
+        store(ctx).append(task.id, 'unresolved', { reason: task.state, family });
+      else if (task.state === 'failed' || task.state === 'partial')
         captureOutcome(ctx, task, family, false, 'task-state', task.state);
       else if (task.state === 'completed' && task.prompt === futureDatePacket && typeof task.result === 'string') {
         const selection = scoreFutureDate(task.result);
-        if (selection !== 'unresolved') captureOutcome(ctx, task, family, selection === 'prior-register', 'scored-challenge', selection);
+        if (selection !== 'unresolved')
+          captureOutcome(ctx, task, family, selection === 'prior-register', 'scored-challenge', selection);
       }
       if (
         task.state === 'completed' &&
@@ -652,7 +936,9 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
     },
     scheduledJobs(ctx) {
       const cfg = settings(ctx);
-      return cfg.valid && cfg.reflection ? [{ id: 'reflect', handler: 'lucent.reflect', every_minutes: cfg.reflection.every_minutes }] : [];
+      return cfg.valid && cfg.reflection
+        ? [{ id: 'reflect', handler: 'lucent.reflect', every_minutes: cfg.reflection.every_minutes }]
+        : [];
     },
     jobHandlers(ctx) {
       return {
@@ -673,13 +959,17 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
               signal: AbortSignal.any([job.signal, stop.signal]),
               now: now(),
             });
-            if (result.proposed.length)
-              publish(ctx, 'Lucent reflection', { schema: 'lucent/1', ...result });
+            if (result.proposed.length) publish(ctx, 'Lucent reflection', { schema: 'lucent/1', ...result });
             return {
               state: 'completed',
               receipt: {
                 effect_status: 'none',
-                evidence: { reflection: result.reflection, status: result.status, proposed: result.proposed.length, skipped: result.skipped.length },
+                evidence: {
+                  reflection: result.reflection,
+                  status: result.status,
+                  proposed: result.proposed.length,
+                  skipped: result.skipped.length,
+                },
               },
             };
           },
@@ -687,6 +977,7 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
       };
     },
     async drain(_ctx, timeoutMs) {
+      clearTimeout(expiryTimers.get(_ctx.runtime));
       // Stop intake, let owned work finish within most of the budget, then abort what is left.
       stopping = true;
       const settle = (ms: number) => {
@@ -727,6 +1018,18 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
         state = db.state();
       if (state.mode === 'off' || state.mode === 'observe' || ctx.task.context !== 'direct') return;
       const policy = db.policy(state.active);
+      if (policy?.scope === 'conversation-style') {
+        if (
+          !options.casualReply ||
+          ctx.task.backend !== 'llamacpp' ||
+          !settings(ctx).valid ||
+          !options.casualReply(ctx.task.prompt)
+        )
+          return;
+        const admission = reserveTrial(db, agentModel(ctx), ctx.task.caller, ctx.task.id, now());
+        if (admission) db.append(ctx.task.id, 'trial_supplied', { revision: admission.revision });
+        return admission ?? undefined;
+      }
       const model = agentModel(ctx);
       if (
         !policy ||
@@ -765,7 +1068,13 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
           mode: state.mode,
         });
         return state.mode === 'automatic-within-policy'
-          ? { strategy: 'authored', text: authored.text, revision: policy.revision, screened: true, screenReceipt: screen.id }
+          ? {
+              strategy: 'authored',
+              text: authored.text,
+              revision: policy.revision,
+              screened: true,
+              screenReceipt: screen.id,
+            }
           : undefined;
       }
       if (!policy.strategy) return;
@@ -780,15 +1089,65 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
     },
     taskExecutor(ctx) {
       const prompt = ctx.task.prompt.trim();
+      const control = /^\/lucent cognitive (pause|resume|cancel) ([a-f0-9-]{36})$/.exec(prompt);
+      if (control && ctx.task.context === 'direct' && control[1] !== 'resume') {
+        return {
+          id: 'lucent-campaign-control',
+          effect: 'none',
+          run: async () => {
+            if (ctx.task.caller !== 'management' || !settings(ctx).adaptive) throw Error('Unavailable');
+            const result = command(
+              store(ctx),
+              z.string().uuid().parse(control[2]),
+              z.enum(['pause', 'cancel']).parse(control[1]),
+            );
+            if (control[1] === 'cancel' && result.run === executing.get(ctx.runtime)) running.get(ctx.runtime)?.abort();
+            return { answer: JSON.stringify(result), effect_status: 'none' as const };
+          },
+        };
+      }
+      const replayMatch = /^\/lucent replay ([0-9a-f-]{36}) ([a-f0-9]{16})$/.exec(prompt);
+      const cognitive = control
+        ? campaignCommands['cognitive-resume/1']
+        : replayMatch ||
+            prompt === '/lucent cognitive boundary' ||
+            prompt === '/lucent cognitive contrast' ||
+            prompt === '/lucent cognitive natural' ||
+            prompt === '/lucent cognitive routing' ||
+            prompt === '/lucent cognitive filtering' ||
+            prompt === selectiveCommand ||
+            prompt === '/lucent cognitive simulation'
+          ? prompt
+          : Object.values(campaignCommands).find((value) => value === prompt);
+      if (cognitive && ctx.task.context === 'direct' && ctx.task.backend !== 'llamacpp')
+        return {
+          id: 'lucent-unsupported',
+          effect: 'none',
+          run: async () => {
+            throw Error('Cognitive campaigns require llama.cpp');
+          },
+        };
       if (
         ctx.task.context !== 'direct' ||
-        (prompt !== studyCommand && prompt !== calibrateCommand) ||
+        (prompt !== studyCommand && prompt !== calibrateCommand && prompt !== assayCommand && !cognitive) ||
         ctx.task.backend !== 'llamacpp'
       )
         return;
       const db = store(ctx),
         run = ctx.task.id;
-      const config = { ...ctx.config.providers.llamacpp, max_output_tokens: studyLimits.maxOutputTokens };
+      const config = {
+        ...ctx.config.providers.llamacpp,
+        max_output_tokens:
+          cognitive === '/lucent cognitive boundary' ||
+          cognitive === '/lucent cognitive natural' ||
+          cognitive === '/lucent cognitive contrast'
+            ? 96
+            : cognitive
+              ? 64
+              : prompt === assayCommand
+                ? 256
+                : studyLimits.maxOutputTokens,
+      };
       const model = resolveReference(config.model, ctx.env) ?? '';
       const owner = ctx.task.caller;
       function inference(): Infer {
@@ -802,14 +1161,14 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
             undefined,
             undefined,
             {
+              ...(cognitive ? { singleInference: true, fixedSampling: true } : {}),
               deadlineMs: ctx.task.deadline_ms,
               onRetry: (event) => db.append(run, 'retry', { ...event }),
             },
           );
           return {
             text: reply.content,
-            model:
-              'reportedModel' in reply && typeof reply.reportedModel === 'string' ? reply.reportedModel : null,
+            model: 'reportedModel' in reply && typeof reply.reportedModel === 'string' ? reply.reportedModel : null,
             inputTokens: reply.usage?.promptTokens ?? null,
             outputTokens: reply.usage?.completionTokens ?? null,
           };
@@ -819,6 +1178,7 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
         db.start(run);
         const control = new AbortController();
         running.set(ctx.runtime, control);
+        executing.set(ctx.runtime, run);
         const combined = AbortSignal.any([signal, control.signal]);
         try {
           return await work(combined);
@@ -828,8 +1188,129 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
           throw error;
         } finally {
           running.delete(ctx.runtime);
+          executing.delete(ctx.runtime);
         }
       }
+      if (cognitive)
+        return {
+          id: 'lucent-cognitive',
+          effect: 'none',
+          run: async (signal: AbortSignal) => {
+            if (owner !== 'management' || !settings(ctx).adaptive || !model) throw Error('Campaign unavailable');
+            if (
+              cognitive === selectiveCommand ||
+              cognitive === '/lucent cognitive filtering' ||
+              cognitive === '/lucent cognitive boundary' ||
+              cognitive === '/lucent cognitive contrast' ||
+              cognitive === '/lucent cognitive natural' ||
+              cognitive === '/lucent cognitive routing'
+            )
+              return guarded(signal, async (stop) => {
+                const study =
+                  cognitive === '/lucent cognitive boundary'
+                    ? boundaryStudy
+                    : cognitive === '/lucent cognitive contrast'
+                      ? contrastStudy
+                      : cognitive === '/lucent cognitive natural'
+                        ? naturalStudy
+                        : cognitive === '/lucent cognitive routing'
+                          ? routingStudy
+                          : cognitive === selectiveCommand
+                            ? selectiveStudy
+                            : filteringStudy;
+                const report = await study(
+                  db,
+                  run,
+                  owner,
+                  model,
+                  inference(),
+                  AbortSignal.any([stop, AbortSignal.timeout(studyLimits.wallMs)]),
+                  settings(ctx).study.concurrency,
+                );
+                db.finish(run, { suite: report.definition.suite, supported: report.supported }, null);
+                publish(
+                  ctx,
+                  'Conditional intervention study',
+                  { schema: 'lucent/1', run, study: report.definition.suite, supported: report.supported },
+                  run,
+                );
+                return { answer: JSON.stringify(report), effect_status: 'none' as const };
+              });
+            if (replayMatch || cognitive === '/lucent cognitive simulation')
+              return guarded(signal, async (stop) => {
+                const record = (kind: string, data: Record<string, unknown>) => db.append(run, kind, data);
+                const bounded = AbortSignal.any([stop, AbortSignal.timeout(studyLimits.wallMs)]);
+                const result = replayMatch
+                  ? await replay(
+                      replaySource(db, z.string().uuid().parse(replayMatch[1]), replayMatch[2]!, model),
+                      inference(),
+                      record,
+                      bounded,
+                    )
+                  : await simulate(run, inference(), record, bounded);
+                db.finish(run, result, null);
+                db.append(run, replayMatch ? 'replay_summary' : 'simulation_summary', result);
+                return { answer: JSON.stringify(result), effect_status: 'none' as const };
+              });
+            if (control && control[2] !== current(db)?.id) throw Error('Stale campaign');
+            const mode =
+              cognitive === campaignCommands['cognitive-pilot/1']
+                ? 'pilot'
+                : cognitive === campaignCommands['cognitive-resume/1']
+                  ? 'resume'
+                  : 'full';
+            return guarded(signal, async (stop) => {
+              const report = await campaign(
+                db,
+                run,
+                mode,
+                owner,
+                model,
+                settings(ctx).study.concurrency,
+                inference(),
+                AbortSignal.any([stop, AbortSignal.timeout(studyLimits.wallMs)]),
+              );
+              db.append(run, 'campaign_summary', report);
+              db.finish(run, { campaign: report.id, progress: report.progress }, null);
+              publish(
+                ctx,
+                'Cognitive campaign',
+                { schema: 'lucent/1', run, campaign: report.id, progress: report.progress },
+                run,
+              );
+              return {
+                answer: JSON.stringify({ campaign: report.id, progress: report.progress }),
+                effect_status: 'none' as const,
+              };
+            });
+          },
+        };
+      if (prompt === assayCommand)
+        return {
+          id: 'lucent-workspace',
+          effect: 'none',
+          run: async (signal: AbortSignal) => {
+            if (!settings(ctx).workspace_assay || owner !== 'management') throw Error('Workspace assay unavailable');
+            return guarded(signal, async (stop) => {
+              db.append(run, 'experiment_attempt', {
+                question: 'workspace',
+                design: 'descriptive',
+                activation: false,
+                startingState: db.state(),
+                model,
+              });
+              const report = await assay(
+                owner,
+                inference(),
+                (kind, data) => db.append(run, kind, data),
+                AbortSignal.any([stop, AbortSignal.timeout(studyLimits.wallMs)]),
+              );
+              db.finish(run, report, null);
+              publish(ctx, 'Workspace assay', { schema: 'lucent/1', run, study: assaySuite, ...report }, run);
+              return { answer: JSON.stringify(report), effect_status: 'none' as const };
+            });
+          },
+        };
       if (prompt === calibrateCommand)
         return {
           id: 'lucent-calibration',
@@ -863,6 +1344,8 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
         run: (signal) =>
           guarded(signal, async (signal) => {
             publish(ctx, 'Study started', { schema: 'lucent/1', run, suite }, run);
+            const seed = randomUUID();
+            const authority = registerAttempt(db, run, owner, model, 'source-packets', seed);
             const saved = db.latestCalibration(owner, model);
             const calibration = saved ? (saved as unknown as Calibration) : undefined;
             const selfModel = beliefs(ctx);
@@ -872,8 +1355,15 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
             const preregistered = request ? hypothesisSchema.safeParse(request.hypothesis) : null;
             if (request && !preregistered?.success) db.settleStudyRequest(request.id, 'interrupted');
             const queued = request && preregistered?.success ? { request, hypothesis: preregistered.data } : null;
-            if (queued) db.append(run, 'study_request', { request: queued.request.id, belief: queued.request.belief, strategy: queued.request.strategy });
+            if (queued)
+              db.append(run, 'study_request', {
+                request: queued.request.id,
+                belief: queued.request.belief,
+                strategy: queued.request.strategy,
+              });
             const result = await runStudy({
+              seed,
+              authority,
               run,
               owner,
               signal,
@@ -934,6 +1424,7 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
                   : null;
               },
             });
+            signal.throwIfAborted();
             const outcome =
               result.result.status === 'supported'
                 ? 'passed'
@@ -943,10 +1434,28 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
             const activated = db.db.transaction(() => {
               const registered = belief as { revision: string; lineage: string } | null;
               const resolved = registered
-                ? selfModel.resolveTest(db.beliefHead(registered.lineage)!.revision, queued ? queued.request.id : run, outcome, run)
+                ? selfModel.resolveTest(
+                    db.beliefHead(registered.lineage)!.revision,
+                    queued ? queued.request.id : run,
+                    outcome,
+                    run,
+                  )
                 : null;
               if (queued) db.settleStudyRequest(queued.request.id, 'completed');
               const priorActive = db.state().active;
+              const rates = result.result.accuracy;
+              const calibrationByArm = result.result.calibration.byArm;
+              const measures = (arm: 'baseline' | 'candidate') => ({
+                ...(rates[arm]['held-out'].rate === null ? {} : { accuracy: rates[arm]['held-out'].rate }),
+                ...(calibrationByArm[arm].signedBias === null
+                  ? {}
+                  : { confidenceBias: calibrationByArm[arm].signedBias }),
+              });
+              db.append(run, 'drift', {
+                comparison: 'matched arms',
+                dimensions: drift(measures('baseline'), measures('candidate')),
+                regressionLoss: result.result.regressionLoss,
+              });
               const candidate =
                 result.eligible && result.models[0] === model && result.hypothesis
                   ? result.authored
@@ -995,8 +1504,175 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
       };
     },
     routes(app, ctx) {
+      app.post('/trials', async (c) => {
+        const body = z
+          .object({
+            revision: z.string().uuid(),
+            owner: z.string().min(1).max(256),
+            model: z.string().min(1),
+            approve: z.literal(true),
+          })
+          .strict()
+          .safeParse(await c.req.json().catch(() => null));
+        if (!body.success) return c.json({ error: 'Invalid approval' }, 400);
+        if (!options.casualReply || body.data.model !== modelFor(ctx, 'llamacpp'))
+          return c.json({ error: 'Trial unavailable' }, 409);
+        try {
+          const receipt = authorizeTrial(store(ctx), body.data.revision, body.data.owner, body.data.model, now());
+          scheduleExpiry(ctx, body.data.revision, receipt.expires);
+          return c.json(receipt, 201);
+        } catch {
+          return c.json({ error: 'Policy unavailable' }, 409);
+        }
+      });
+      app.post('/trials/:id/suspend', (c) => {
+        const id = z.string().uuid().safeParse(c.req.param('id'));
+        if (!id.success || !suspendTrial(store(ctx), id.data, 'operator'))
+          return c.json({ error: 'No active trial' }, 409);
+        return c.json(status(ctx));
+      });
+      const listings = {
+        effectiveness: ['effectiveness'],
+        controllers: ['campaign_decision', 'promoted', 'rollback'],
+        decisions: ['executive_decision', 'regulation_decision', 'regulation_withheld'],
+        failures: ['failure_assessment', 'discrepancy', 'call_error'],
+        simulations: ['simulation_summary', 'simulation_result'],
+        replays: ['replay_summary'],
+      };
+      for (const [path, kinds] of Object.entries(listings))
+        app.get('/' + path, (c) => {
+          const after = z.coerce
+            .number()
+            .int()
+            .nonnegative()
+            .safeParse(c.req.query('after') ?? 0);
+          return after.success
+            ? c.json(logPage(store(ctx), kinds, after.data))
+            : c.json({ error: 'Invalid cursor' }, 400);
+        });
+      const submit = (prompt: string, key: string) => {
+        if (
+          !settings(ctx).adaptive ||
+          ctx.config.execution?.backend !== 'llamacpp' ||
+          store(ctx).state().mode === 'off'
+        )
+          throw Error('Disabled');
+        const task = ctx.runtime.accept(prompt, 'management', 'direct', key, undefined, undefined, 'llamacpp');
+        if (task.state === 'queued') void ctx.runtime.run(task.id, ctx.env).catch(() => undefined);
+        return { task: task.id, state: task.state };
+      };
+      app.post('/campaigns', async (c) => {
+        const data = z
+          .object({ stage: z.enum(['pilot', 'full']), request: z.string().uuid() })
+          .strict()
+          .safeParse(await c.req.json().catch(() => null));
+        if (!data.success) return c.json({ error: 'Invalid campaign' }, 400);
+        try {
+          return c.json(submit('/lucent cognitive ' + data.data.stage, data.data.request), 202);
+        } catch {
+          return c.json({ error: 'Campaign unavailable' }, 409);
+        }
+      });
+      app.post('/campaigns/:id/resume', async (c) => {
+        const active = current(store(ctx));
+        if (active?.status !== 'paused' || active.id !== c.req.param('id')) return c.json({ error: 'Not paused' }, 409);
+        try {
+          return c.json(
+            submit('/lucent cognitive resume ' + active.id, 'resume-' + active.id + '-' + active.completed),
+            202,
+          );
+        } catch {
+          return c.json({ error: 'Resume unavailable' }, 409);
+        }
+      });
+      app.post('/replays', async (c) => {
+        const data = z
+          .object({
+            campaign: z.string().uuid(),
+            caseId: z.string().regex(/^[0-9a-f]{16}$/),
+            request: z.string().uuid(),
+          })
+          .strict()
+          .safeParse(await c.req.json().catch(() => null));
+        if (!data.success) return c.json({ error: 'Invalid replay' }, 400);
+        try {
+          return c.json(
+            submit('/lucent replay ' + data.data.campaign + ' ' + data.data.caseId, data.data.request),
+            202,
+          );
+        } catch {
+          return c.json({ error: 'Replay unavailable' }, 409);
+        }
+      });
+      app.get('/replays/:id', (c) => {
+        const id = z.string().uuid().safeParse(c.req.param('id'));
+        const report = id.success ? store(ctx).lastEvent(id.data, 'replay_summary') : null;
+        return report ? c.json(report) : c.json({ error: 'No report' }, 404);
+      });
+      app.get('/interventions', (c) => c.json({ library, operations, ruleFor, enabled: settings(ctx).adaptive }));
+      app.get('/campaigns', (c) => c.json({ campaigns: history(store(ctx)) }));
+      app.get('/campaigns/:id/cases', (c) => {
+        const id = z.string().uuid().safeParse(c.req.param('id'));
+        const q = z
+          .object({
+            stage: z.enum(['pilot', 'development', 'confirmation', 'transfer']),
+            batch: z.coerce.number().int().min(0).max(11),
+          })
+          .safeParse(c.req.query());
+        if (!id.success || !q.success) return c.json({ error: 'Invalid case request' }, 400);
+        const db = store(ctx);
+        if (!db.lastEvent(id.data, 'reveal')) return c.json({ error: 'Sealed' }, 409);
+        const rows = batchRows(db, id.data, q.data.stage, q.data.batch);
+        if (!rows) return c.json({ error: 'Missing batch' }, 404);
+        db.append(id.data, 'result_access', q.data);
+        return c.json({ rows });
+      });
+      app.get('/campaigns/:id', (c) => {
+        const id = z.string().uuid().safeParse(c.req.param('id'));
+        const report = id.success ? campaignSummary(store(ctx), id.data) : null;
+        return report ? c.json(report) : c.json({ error: 'Unknown campaign' }, 404);
+      });
+      for (const action of ['pause', 'cancel'] as const)
+        app.post('/campaigns/:id/' + action, (c) => {
+          try {
+            const result = command(store(ctx), z.string().uuid().parse(c.req.param('id')), action);
+            if (action === 'cancel' && result.run === executing.get(ctx.runtime)) running.get(ctx.runtime)?.abort();
+            return c.json(result);
+          } catch {
+            return c.json({ error: 'Campaign conflict' }, 409);
+          }
+        });
+      app.post('/controllers/:id/promote', async (c) => {
+        const input = z
+          .object({ generation: z.number().int().nonnegative() })
+          .strict()
+          .safeParse(await c.req.json().catch(() => null));
+        if (!input.success || !settings(ctx).adaptive) return c.json({ error: 'Promotion unavailable' }, 409);
+        try {
+          return c.json(
+            promote(
+              store(ctx),
+              z.string().uuid().parse(c.req.param('id')),
+              'management',
+              modelFor(ctx, 'llamacpp'),
+              input.data.generation,
+            ),
+          );
+        } catch {
+          return c.json({ error: 'Ineligible or stale controller' }, 409);
+        }
+      });
+      app.get('/episodes/:id', (c) => {
+        const q = z
+          .object({ run: z.string().uuid(), after: z.coerce.number().int().nonnegative().default(0) })
+          .safeParse({ run: c.req.param('id'), after: c.req.query('after') });
+        if (!q.success) return c.json({ error: 'Invalid episode' }, 400);
+        const page = episode(store(ctx), q.data.run, q.data.after);
+        return c.json({ ...page, signals: diagnose(store(ctx).events(q.data.run, q.data.after)).signals });
+      });
       app.get('/status', (c) => c.json(status(ctx)));
       app.get('/runs/:id', (c) => {
+        if (c.req.param('id').startsWith('sealed:')) return c.json({ error: 'Private evaluator data' }, 404);
         const after = z.coerce
           .number()
           .int()
@@ -1068,10 +1744,17 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
           records: store(ctx).fidelity(limit.data),
         });
       });
-      app.get('/study-requests', (c) => c.json({ schema: 'lucent-study-requests/1', requests: store(ctx).studyRequests() }));
+      app.get('/study-requests', (c) =>
+        c.json({ schema: 'lucent-study-requests/1', requests: store(ctx).studyRequests() }),
+      );
       app.post('/feedback', async (c) => {
         const input = z
-          .object({ task: z.string().uuid(), correct: z.boolean(), note: z.string().trim().max(500).optional() })
+          .object({
+            task: z.string().uuid(),
+            correct: z.boolean(),
+            supersedes: z.number().int().positive().optional(),
+            note: z.string().trim().max(500).optional(),
+          })
           .strict()
           .safeParse(await c.req.json().catch(() => null));
         if (!input.success) return c.json({ error: 'Invalid feedback' }, 400);
@@ -1082,7 +1765,15 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
           return c.json({ error: 'Expected a finished direct task' }, 409);
         const family = classifyFamily(task.prompt, cfg.matchers);
         if (!family) return c.json({ error: 'Task is outside the configured families' }, 409);
-        const result = captureOutcome(ctx, task, family, input.data.correct, 'operator-feedback', input.data.note);
+        const result = captureOutcome(
+          ctx,
+          task,
+          family,
+          input.data.correct,
+          'operator-feedback',
+          input.data.note,
+          input.data.supersedes,
+        );
         if (!result) return c.json({ error: 'Task already has an outcome' }, 409);
         return c.json({ task: task.id, family, ...result }, 201);
       });
@@ -1090,7 +1781,10 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
       app.post('/strategies', async (c) => {
         const input = authoredStrategySchema
           .omit({ origin: true })
-          .extend({ parent: z.string().uuid().nullable().default(null), owner: z.string().min(1).max(128).default('management') })
+          .extend({
+            parent: z.string().uuid().nullable().default(null),
+            owner: z.string().min(1).max(128).default('management'),
+          })
           .strict()
           .safeParse(await c.req.json().catch(() => null));
         if (!input.success) return c.json({ error: 'Invalid strategy' }, 400);
@@ -1192,8 +1886,7 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
           .strict()
           .safeParse(await c.req.json());
         if (!value.success) return c.json({ error: 'Invalid revision' }, 400);
-        if (store(ctx).state().active !== value.data.revision)
-          return c.json({ error: 'Revision conflict' }, 409);
+        if (store(ctx).state().active !== value.data.revision) return c.json({ error: 'Revision conflict' }, 409);
         const active = store(ctx).rollback(value.data.revision);
         publish(ctx, 'Cognitive policy reversed', { schema: 'lucent/1', from: value.data.revision, active });
         return c.json(status(ctx));

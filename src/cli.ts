@@ -6,7 +6,7 @@ import { reviewStatusSchema } from './journal.js';
 
 export const lucentCommand: ArdentCliCommand = {
   description:
-    'Lucent status, mode, calibrate, study, cancel, evidence, beliefs, strategies, review, discrepancies, fidelity, feedback, study-requests and rollback (JSON)',
+    'Lucent cognitive, campaigns, replay, pause, resume, cancel-campaign, promote-controller, status, mode, calibrate, study, cancel, evidence, episode, approve-trial, suspend-trial, beliefs, strategies, review, discrepancies, fidelity, feedback, study-requests and rollback (JSON)',
   async run({ config, env, words, print }) {
     const token = env[config.api.token_env];
     if (!token) throw Error('Management token is unavailable');
@@ -17,14 +17,67 @@ export const lucentCommand: ArdentCliCommand = {
     let method = 'GET',
       path = plugin + 'status',
       body: object | undefined;
-    if (action === 'mode') {
+    if (
+      ['interventions', 'controllers', 'decisions', 'effectiveness', 'failures', 'simulations', 'replays'].includes(
+        action,
+      )
+    )
+      path = plugin + action;
+    else if (action === 'campaigns') path = plugin + 'campaigns' + (arg ? '/' + id() : '');
+    else if (action === 'cognitive') {
+      const study = z
+        .enum(['pilot', 'full', 'simulation', 'selective', 'filtering', 'routing', 'natural', 'contrast', 'boundary'])
+        .parse(arg);
+      method = 'POST';
+      path = api + 'tasks';
+      body = { prompt: '/lucent cognitive ' + study, idempotency_key: crypto.randomUUID() };
+    } else if (['pause', 'cancel-campaign', 'resume'].includes(action)) {
+      method = 'POST';
+      path = plugin + 'campaigns/' + id() + '/' + (action === 'cancel-campaign' ? 'cancel' : action);
+      body = {};
+    } else if (action === 'replay') {
+      method = 'POST';
+      path = plugin + 'replays';
+      body = { campaign: id(), caseId: extra, request: crypto.randomUUID() };
+    } else if (action === 'promote-controller') {
+      method = 'POST';
+      path = plugin + 'controllers/' + id() + '/promote';
+      body = { generation: z.coerce.number().int().nonnegative().parse(extra) };
+    } else if (action === 'suspend-trial') {
+      method = 'POST';
+      path = plugin + 'trials/' + id() + '/suspend';
+      body = {};
+    } else if (action === 'approve-trial') {
+      method = 'POST';
+      path = plugin + 'trials';
+      body = {
+        revision: id(),
+        owner: z.string().min(1).parse(extra),
+        model: z.string().min(1).parse(words[3]),
+        approve: true,
+      };
+    } else if (action === 'episode')
+      path =
+        plugin +
+        'episodes/' +
+        id() +
+        '?after=' +
+        z.coerce
+          .number()
+          .int()
+          .nonnegative()
+          .parse(extra ?? 0);
+    else if (action === 'mode') {
       method = 'PUT';
       path = plugin + 'mode';
       body = { mode: modeSchema.parse(arg) };
     } else if (action === 'study') {
       method = 'POST';
       path = api + 'tasks';
-      body = { prompt: '/lucent study evidence-selection', idempotency_key: crypto.randomUUID() };
+      body = {
+        prompt: arg === 'workspace' ? '/lucent study workspace' : '/lucent study evidence-selection',
+        idempotency_key: crypto.randomUUID(),
+      };
     } else if (action === 'calibrate') {
       method = 'POST';
       path = api + 'tasks';
@@ -63,7 +116,18 @@ export const lucentCommand: ArdentCliCommand = {
     } else if (action === 'beliefs') {
       path = plugin + 'beliefs' + (arg ? '/' + encodeURIComponent(z.string().min(1).max(128).parse(arg)) : '');
     } else if (action === 'discrepancies') {
-      path = plugin + 'discrepancies' + (arg ? '?family=' + encodeURIComponent(z.string().regex(/^[a-z][a-z0-9-]{0,63}$/u).parse(arg)) : '');
+      path =
+        plugin +
+        'discrepancies' +
+        (arg
+          ? '?family=' +
+            encodeURIComponent(
+              z
+                .string()
+                .regex(/^[a-z][a-z0-9-]{0,63}$/u)
+                .parse(arg),
+            )
+          : '');
     } else if (action === 'fidelity') {
       path = plugin + 'fidelity';
     } else if (action === 'study-requests') {
@@ -89,7 +153,7 @@ export const lucentCommand: ArdentCliCommand = {
       } else throw Error('Use lucent review list [status]|approve <id> [note]|reject <id> [note]');
     } else if (action !== 'status')
       throw Error(
-        'Use lucent status|mode|calibrate|study|challenge|resolve|cancel|evidence|beliefs|strategies|review|discrepancies|fidelity|feedback|study-requests|rollback',
+        'Use lucent status|mode|calibrate|study|challenge|resolve|cancel|evidence|episode|approve-trial|suspend-trial|beliefs|strategies|review|discrepancies|fidelity|feedback|study-requests|rollback',
       );
     const response = await fetch(new URL(path, 'http://127.0.0.1:' + config.api.port), {
       method,

@@ -154,20 +154,24 @@ export class Beliefs {
   /** Record one scored predicted-vs-observed outcome and recompute confidence. Status is unchanged. */
   evidence(
     parent: string,
-    input: { matched: boolean; ref: EvidenceRef; assessment?: string },
+    input: { matched: boolean; ref: EvidenceRef; supersedes?: number; assessment?: string },
     revision?: string,
   ) {
     const ref = evidenceRefSchema.parse(input.ref);
     return this.#next(
       parent,
       ref.run,
-      (prior) =>
-        ({
-          ...(input.matched
-            ? { supporting: [...prior.supporting, ref] }
-            : { contradicting: [...prior.contradicting, ref] }),
-          ...(input.assessment === undefined ? {} : { assessment: input.assessment.slice(0, 100) }),
-        }),
+      (prior) => ({
+        supporting: [
+          ...prior.supporting.filter((r) => r.seq !== input.supersedes || r.task !== ref.task),
+          ...(input.matched ? [ref] : []),
+        ],
+        contradicting: [
+          ...prior.contradicting.filter((r) => r.seq !== input.supersedes || r.task !== ref.task),
+          ...(input.matched ? [] : [ref]),
+        ],
+        ...(input.assessment === undefined ? {} : { assessment: input.assessment.slice(0, 100) }),
+      }),
       revision,
     );
   }

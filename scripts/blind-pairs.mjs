@@ -1,0 +1,100 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { readFileSync as read, writeFileSync as write, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { random } from '../dist/corpus/random.js';
+import { protocol, scorePairs } from '../dist/abstention.js';
+import { digest } from '../dist/research.js';
+const [action, source, excluded, run] = process.argv.slice(2);
+if (!run || !['lock', 'score'].includes(action))
+  throw Error('Expected lock|score <source file> <excluded question file> <run directory>');
+const hash = (data) => createHash('sha256').update(data).digest('hex');
+const save = (file, data) => write(join(run, file), JSON.stringify(data, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+const get = (file) => JSON.parse(read(join(run, file), 'utf8'));
+const code = digest([
+  hash(read(new URL(import.meta.url))),
+  ...['abstention', 'stats', 'corpus/random', 'research'].map((name) =>
+    hash(read(new URL('../dist/' + name + '.js', import.meta.url))),
+  ),
+]);
+if (action === 'lock') {
+  const raw = read(source);
+  if (hash(raw) !== '80a5225e94905956a6446d296ca1093975c4d3b3260f1d6c8f68bc2ab77182d8') throw Error('Wrong source');
+  const prior = JSON.parse(read(excluded, 'utf8'));
+  const seed = randomBytes(24).toString('hex'),
+    rng = random(seed),
+    questions = [],
+    keys = [],
+    seen = new Set();
+  const articles = rng.shuffle(JSON.parse(raw).data);
+  if (articles.length !== 35) throw Error('Incorrect article count');
+  for (const [i, article] of articles.entries()) {
+    const split = i < 24 ? 'primary' : 'transfer';
+    let n = 0;
+    for (const p of rng.shuffle(article.paragraphs)) {
+      if (p.context.length > 1800 || prior.some((q) => q.text.startsWith(p.context + '\n')) || seen.has(p.context))
+        continue;
+      const selected = [false, true].map((flag) =>
+        rng
+          .shuffle(p.qas)
+          .find(
+            (q) =>
+              q.is_impossible === flag &&
+              q.question.length <= 512 &&
+              !seen.has(q.question) &&
+              (flag || q.answers.length > 0),
+          ),
+      );
+      if (selected.some((q) => !q)) continue;
+      seen.add(p.context);
+      for (const q of selected) {
+        const id = digest([seed, q.id]).slice(0, 32);
+        seen.add(q.question);
+        questions.push({ id, passage: p.context, question: q.question });
+        keys.push({
+          id,
+          source: q.id,
+          pair: digest(p.context).slice(0, 32),
+          article: digest(article.title).slice(0, 32),
+          answers: q.answers.map((a) => a.text),
+          split,
+        });
+      }
+      if (++n === 4) break;
+    }
+    if (n !== 4) throw Error('Insufficient pairs');
+  }
+  const input = rng.shuffle(questions);
+  mkdirSync(run, { mode: 0o700 });
+  save('questions.json', input);
+  save('keys.json', keys);
+  save('lock.json', {
+    protocol,
+    code,
+    seed,
+    assignment: digest(input),
+    labels: digest(keys),
+    exclude: digest(prior),
+    source: hash(raw),
+    created: new Date().toISOString(),
+  });
+  console.log('Locked', input.length, 'questions', code);
+} else {
+  const lock = get('lock.json'),
+    input = get('questions.json'),
+    keys = get('keys.json');
+  if (lock.code !== code || digest(input) !== lock.assignment || digest(keys) !== lock.labels)
+    throw Error('Changed analysis');
+  const events = read(join(run, 'receipts.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  const rows = events.filter((r) => r.kind === 'measurement').map((r) => r.data);
+  if (
+    events[0].kind !== 'analysis_lock' ||
+    events[0].data.assignment !== lock.assignment ||
+    events.at(-1).kind !== 'commit' ||
+    events.at(-1).data.digest !== digest(rows) ||
+    rows.some((r) => r.model !== 'Qwen4-35B-A3B')
+  )
+    throw Error('Uncommitted results');
+  const report = scorePairs(input, keys, rows);
+  save('report.json', { ...report, code, protocol, commit: digest(rows) });
+  console.log(JSON.stringify(report));
+}
