@@ -37,7 +37,7 @@ const row = z
   })
   .strict();
 const modes = ['history', 'rolling', 'edits', 'ledger', 'field'];
-export async function score(input, labels, events, adapter) {
+export async function score(input, labels, events, adapter, onState) {
   const tasks = packet.parse(input),
     keys = z.array(label).length(tasks.length).parse(labels);
   const raw = events.slice(0, -1);
@@ -69,6 +69,7 @@ export async function score(input, labels, events, adapter) {
         const r = sequence[i];
         if (!isDeepStrictEqual({ ...replay, local: r.local }, r)) throw Error('Restored state does not match');
         const k = answers[i];
+        onState?.(t, answers, r, structuredClone(states));
         if (digest(Object.keys(k.state).sort()) !== digest(Object.keys(t.owners).sort())) throw Error('Wrong field');
         const v = parse(t, r.calls.history);
         if (v) for (const f of Object.keys(field)) if (t.owners[f] === t.turns[i].speaker) field[f] = v[f];
