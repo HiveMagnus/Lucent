@@ -21,13 +21,25 @@ const change = z
   .object({
     field,
     expected: hash.nullable(),
-    operation: z.enum(['choose', 'propose', 'accept', 'reject', 'question', 'undo']),
+    operation: z.enum([
+      'choose',
+      'propose',
+      'accept',
+      'reject',
+      'question',
+      'undo',
+      'tentative',
+      'dispute',
+      'withdraw',
+      'restore',
+    ]),
     proposal: hash.optional(),
+    restore: hash.optional(),
     source: citation,
     persist: z.boolean().default(false),
   })
   .strict();
-const batch = z
+export const preferenceBatch = z
   .object({
     event: key,
     sequence: z.int().positive(),
@@ -45,7 +57,7 @@ const entry = change.extend({
 type Entry = z.infer<typeof entry>;
 type Scope = z.input<typeof scope>;
 type Reference = z.infer<typeof citation>;
-export type PreferenceBatch = z.input<typeof batch>;
+export type PreferenceBatch = z.input<typeof preferenceBatch>;
 export interface PreferenceHost {
   // The caller must verify ownership, role, source digest, offsets and current access.
   allows(scope: Scope, field: string, source: Reference): boolean;
@@ -54,7 +66,19 @@ export interface PreferenceHost {
 const kind = 'preference_event_v1';
 const stored = z.object({ event: hash, commit: hash, sequence: z.int().positive(), entries: z.array(entry) });
 const receipt = z.object({ field, revision: hash, memory: key });
-const committed = (e: Entry) => ['choose', 'accept', 'undo'].includes(e.operation);
+const committed = (e: Entry) => ['choose', 'accept', 'undo', 'restore'].includes(e.operation);
+const statusOf = (e: Entry) =>
+  e.operation === 'tentative'
+    ? ('tentative' as const)
+    : e.operation === 'dispute' || e.operation === 'question'
+      ? ('disputed' as const)
+      : e.operation === 'withdraw'
+        ? ('withdrawn' as const)
+        : ('confirmed' as const);
+const decision = (e: Entry) => committed(e) || statusOf(e) !== 'confirmed';
+const projectable = (e: Entry) => decision(e) && e.operation !== 'question';
+const live = (line: Entry[]) => line.slice(line.findLastIndex((e) => e.operation === 'withdraw') + 1);
+
 export function preferenceNamespace(input: Scope) {
   return 'preference:' + digest(scope.parse(input));
 }
@@ -135,6 +159,7 @@ export class PreferenceLedger {
         revision: string;
         content: string;
         supersedes: string | null;
+        status?: ReturnType<typeof statusOf>;
       }) => Promise<{ id: string }>;
     },
     agentId: string,
@@ -142,13 +167,17 @@ export class PreferenceLedger {
     if (client.workspaceId !== this.owner.workspace) throw Error('Preference workspace mismatch');
     const item = this.claim(name);
     if (!item) return null;
-    const value = z.string().trim().min(1).max(4000).parse(resolve(item.evidence));
+    const value =
+      item.status === 'confirmed'
+        ? z.string().trim().min(1).max(4000).parse(resolve(item.evidence))
+        : '[preference ' + item.status + ']';
     if (this.pending(name)?.revision !== item.revision) throw Error('Preference authorization changed');
     const result = await client.projectPreference({
       owner: key.parse(agentId),
       lineage: item.lineage,
       revision: item.revision,
       content: value,
+      status: item.status,
       supersedes: item.supersedes,
     });
     this.acknowledge(name, item.revision, result.id);
@@ -159,7 +188,7 @@ export class PreferenceLedger {
   }
   apply(input: PreferenceBatch) {
     this.enabled();
-    const b = batch.parse(input);
+    const b = preferenceBatch.parse(input);
     if (new Set(b.changes.map((c) => c.field)).size !== b.changes.length) throw Error('Ambiguous field update');
     return this.journal.db.transaction(() => {
       const { events, entries } = this.history();
@@ -176,17 +205,20 @@ export class PreferenceLedger {
         const lineage = entries.filter((e) => e.field === c.field);
         if ((lineage.at(-1)?.revision ?? null) !== c.expected) throw Error('Stale preference head');
         if (c.source.role !== (c.operation === 'propose' ? 'assistant' : 'user')) throw Error('Wrong evidence author');
-        const current = lineage.findLast(committed);
+        const active = live(lineage);
         const dependencies: string[] = [];
+        const current = active.findLast(committed);
+        if (c.restore && c.operation !== 'restore') throw Error('Unexpected restore target');
+        if (c.operation === 'restore') {
+          const previous = active.find((e) => e.revision === c.restore && committed(e));
+          if (!previous || previous === current) throw Error('Invalid historical target');
+          dependencies.push(previous.revision);
+        }
         if (c.operation === 'accept' || c.operation === 'reject') {
           const proposal = lineage.find((e) => e.revision === c.proposal && e.operation === 'propose');
           if (
             !proposal ||
-            lineage.some(
-              (e) =>
-                e.sequence > proposal.sequence &&
-                (committed(e) || e.proposal === proposal.revision || e.operation === 'question'),
-            )
+            lineage.some((e) => e.sequence > proposal.sequence && (decision(e) || e.proposal === proposal.revision))
           )
             throw Error('Stale proposal');
           dependencies.push(proposal.revision);
@@ -205,7 +237,7 @@ export class PreferenceLedger {
           sequence: b.sequence,
           effectiveAt: b.effectiveAt,
         });
-        if (e.persist && (!committed(e) || this.host.canPersist?.(this.owner, c.field) !== true))
+        if (e.persist && (!projectable(e) || this.host.canPersist?.(this.owner, c.field) !== true))
           throw Error('Persistence not authorized');
         this.evidence([...lineage, e], e);
         return e;
@@ -219,20 +251,19 @@ export class PreferenceLedger {
     const { entries } = this.history();
     field.parse(name);
     const line = entries.filter((e) => e.field === name);
-    const current = line.findLast(committed);
+    const current = live(line).findLast(committed);
     const pending = line.filter(
       (e) =>
         e.operation === 'propose' &&
-        !line.some(
-          (x) => x.sequence > e.sequence && (x.proposal === e.revision || committed(x) || x.operation === 'question'),
-        ),
+        !line.some((x) => x.sequence > e.sequence && (x.proposal === e.revision || decision(x))),
     );
-    const open = line.findLast((e) => e.operation === 'question' || committed(e));
-    const selected = open?.operation === 'question' ? open : current;
+    const selected = line.findLast(decision);
     return {
       head: line.at(-1)?.revision ?? null,
       confirmed: current?.revision ?? null,
-      unresolved: open?.operation === 'question',
+      status: selected ? statusOf(selected) : ('unset' as const),
+      decision: selected?.revision ?? null,
+      unresolved: !!selected && !committed(selected),
       proposals: pending.map((e) => {
         this.check(e);
         return e.revision;
@@ -242,12 +273,54 @@ export class PreferenceLedger {
         : null,
     };
   }
+  // Resolve only the specified field. A withdrawal is a hard history boundary.
+  review(name: string, expected: string, priorRevision?: string) {
+    this.enabled();
+    field.parse(name);
+    const line = this.history().entries.filter((e) => e.field === name);
+    const current = line.findLast(decision);
+    if (!current || current.revision !== hash.parse(expected) || current.operation === 'withdraw')
+      throw Error('Stale or unavailable decision');
+    const available = live(line).filter((e) => committed(e) && e !== current);
+    const prior =
+      priorRevision === undefined ? available.at(-1) : available.find((e) => e.revision === hash.parse(priorRevision));
+    if (priorRevision !== undefined && !prior) throw Error('Invalid historical target');
+    const refs = [...this.evidence(line, current), ...(prior ? this.evidence(line, prior) : [])];
+    return {
+      namespace: this.namespace,
+      field: name,
+      head: current.revision,
+      previous: prior?.revision ?? null,
+      revisions: [...new Map(refs.map((r) => [r.revision, r])).values()],
+    };
+  }
+  projection(name: string) {
+    const view = this.read(name);
+    if (!view.decision || this.host.canPersist?.(this.owner, name) !== true) return null;
+    const receipt = this.history().receipts.findLast((r) => r.field === name);
+    if (receipt?.revision !== view.decision) return null;
+    return {
+      id: receipt.memory,
+      lineage: digest([this.namespace, name]),
+      revision: receipt.revision,
+      workspace: this.owner.workspace,
+    };
+  }
   // A persisted event is its own outbox entry. Coalesce unsent versions, retaining the last acknowledged predecessor.
   pending(name: string) {
     const view = this.read(name);
-    if (view.unresolved || !view.confirmed || this.host.canPersist?.(this.owner, name) !== true) return null;
+    if (!view.decision || this.host.canPersist?.(this.owner, name) !== true) return null;
     const { entries, receipts, claims } = this.history();
-    const e = entries.find((x) => x.revision === (claims.get(name) ?? view.confirmed));
+    const e = entries.find((x) => x.revision === (claims.get(name) ?? view.decision));
+    if (e && e.revision !== view.decision) {
+      const head = entries.find((x) => x.revision === view.decision);
+      if (
+        !head?.persist ||
+        view.unresolved ||
+        entries.some((x) => x.field === name && x.sequence > e.sequence && x.operation === 'withdraw')
+      )
+        throw Error('Outstanding projection must be reconciled');
+    }
     const previous = receipts.findLast((r) => r.field === name);
     if (!e?.persist || previous?.revision === e.revision) return null;
     return {
@@ -256,6 +329,7 @@ export class PreferenceLedger {
       namespace: this.namespace,
       supersedes: previous?.memory ?? null,
       lineage: digest([this.namespace, name]),
+      status: statusOf(e),
       evidence: { namespace: this.namespace, field: name, head: e.revision, revisions: this.evidence(entries, e) },
     };
   }

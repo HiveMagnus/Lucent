@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.5.0 - 2026-12-13
+
+- Track field ownership, review drift, and inspect cited decision history with explicit confirmation.
+
 ## 0.4.0 - 2026-12-13
 
 - Add continuous multi-speaker and multi-service studies with cumulative quality, token and latency accounting and restartable evidence replay.
