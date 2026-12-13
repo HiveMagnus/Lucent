@@ -1,5 +1,5 @@
 name: lucent-continuity
-version: "0.2.0"
+version: "0.2.1"
 description: Session-scoped, explicit decision controls using Lucent and Emberfold.
 provides_hooks:
   - pre_llm_call

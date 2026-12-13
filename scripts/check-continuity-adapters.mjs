@@ -30,7 +30,17 @@ assert.equal(send('decision search room = den').matches[0].current, false);
 assert.deepEqual(send('decision topics').topics, ['genre', 'room']);
 send('decision check room = den');
 send('decision check room = den');
-const candidate = send('decision review room').pending[0];
+const withheld = send('decision show room');
+assert.equal(withheld.status, 'unresolved review');
+assert.equal(withheld.pending, undefined);
+assert.equal(withheld.evidence, undefined);
+const review = send('decision review room');
+assert.equal(review.evidence, undefined);
+const candidate = review.pending[0];
+assert.deepEqual(
+  send('decision history room').evidence.map((e) => e.text),
+  ['den', 'kitchen'],
+);
 assert.equal(send('decision show room').value, null);
 assert.equal(send('decision approve room = ' + candidate.id).value, 'den');
 assert.equal(send('decision dispute room').value, null);
