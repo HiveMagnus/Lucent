@@ -471,3 +471,76 @@ Score after each user message. Full history gets the entire prefix. Rolling gets
 Scoring verifies every prompt digest against reconstructed policy state, disallows missing or duplicated observations, and checks provider identity, sampling mode metadata and response commitments. Record exact joint accuracy, field accuracy, accuracy on changed fields, previously correct fields lost while unchanged, wrong values carried forward while unchanged and recovery. A malformed response fails its turn and retains the previous state for the next inference. A joint turn score is one trial even if three fields change. Repeated turns are correlated. Compare whole trajectories and terminal outcomes rather than treating turns as independent replications.
 
 The reports provide cumulative accuracy, input and generated tokens and elapsed request milliseconds after each step across conversations. Cumulative entries sum through that step, including all completed shorter conversations. Total time sums individual requests across parallel workers. It differs from wall-clock runtime. A skipped inference costs zero provider time. The first study groups six turns per block. The natural study reports thirds by conversation length. Token charges include schema-constrained outputs as reported by the provider. No user think time, financial cost or production speed is estimated.
+
+### Five-speaker journal experiment
+
+Use different subjects and names. Three people each own one field. A fourth person is an observer. The assistant can suggest an alternative. Only the field owner can accept it. Each of eight 48-turn scripts includes an unrelated discussion, an apparent takeover, comparisons, withdrawn choices, conflicting reports, prior decisions restored by reference and an assistant proposal affecting multiple fields.
+
+Run the three original policies unchanged and add a fourth with a separate journal. Build Emberfold locally. Supply the trusted absolute path of its built core entry module or an equivalent local adapter exporting `sha256` and `selectRevisionEvidence`. Keep identical adapter versions at inference and evaluation. The worker also needs the Ardent SQLite SDK, Lucent's built journal and preference modules, and the continuity scripts. The evaluator regenerates every transition and checks the hash of the four states at every turn.
+
+```sh
+# Isolated worker, separately from all previous studies
+node scripts/ledger-worker.mjs questions.json rows.jsonl "$EMBERFOLD_MODULE"
+# Evaluator
+node scripts/score-ledger.mjs "$B/continuity" "$EMBERFOLD_MODULE" > "$B/continuity/report.json"
+node scripts/continuity-disagreement.mjs "$B/continuity" "$EMBERFOLD_MODULE" > "$B/continuity/disagreement.json"
+node scripts/drift.mjs "$B/endurance" > "$B/endurance/drift.json"
+node scripts/continuity-report.mjs "$B"
+```
+
+The ledger sees a field owner's current value and the last three turns. It receives an action and string value. KEEP does nothing, OPEN defers a choice, UNDO appends the previous confirmed value, SET requires an exact phrase in the last user message, and ACCEPT requires a unique span from the immediately preceding assistant proposal. Unsupported commands are blocked. The ledger uses Lucent's existing SQLite journal in Observe mode in a disposable directory. The worker shuts and reopens the database at midpoint, checks the recovered state, and discards the temporary database after the conversation. The host transcript remains available to verify citations. There are no writes to operating memory. Timings include local ledger initialization, validation, updates, reads and midpoint restart. Other arms include provider time only. This is a comparison of entire strategies, including different prompt formats and evidence requirements.
+
+The field-filtered history control reuses full-prefix calls only on authorized turns and updates only the speaker's field. The separate disagreement replay runs both incremental policies independently. On each owner turn when they differ about the authorized field, it checks the full-prefix response. It uses the other tracker's value only if full history agrees. The change applies just to the displayed result. It never feeds either tracker. Charge the serial sum of both trackers and all conditional checks. Diagnostic simulations are separate from the physical request count.
+
+The viewer and CSV are generated locally from aggregate measures across the studies. The viewer does not include source utterances or model responses. Retain both with the private reports.
+
+### 60-turn transfer
+
+The final controlled set uses six new subjects with three rounds of changes. Each round rotates the owner asked to undo a decision, reconsider a choice or respond to a proposal. It changes the positions of values in a list and includes acceptance, rejection, a misleading quotation, another project, observer instructions and a gap before undo. The cases are authored for this lab. The 18 rounds share their design and are not 18 independent samples.
+
+Keep the original methods and the conditional reread rule fixed. Add a focused ledger with the same journal rules and a revised prompt stressing the difference between discussing an alternative and withdrawing a decision. Require SET to name a value in the current user turn and ACCEPT to cite the preceding assistant. The two ledger calls run in randomized order for each authorized turn. The independent journals reopen after turn 30. No projected memory or other external effect is enabled.
+
+```sh
+node scripts/transfer-worker.mjs questions.json rows.jsonl "$EMBERFOLD_MODULE"
+node scripts/score-transfer-long.mjs "$B/transfer-long" "$EMBERFOLD_MODULE" > "$B/transfer-long/report.json"
+node scripts/continuity-report.mjs "$B"
+```
+
+The ledger scores include the local initialization and opening of the database, source verification, revision writes and reads. The owner-filtered and disagreement rows reuse observations. The disagreement path runs both incremental trackers for every authorized turn and additionally reads the full transcript when their predictions for the affected field differ. Its serial cost includes all three calls on those turns. No simulated repair modifies either underlying trajectory.
+
+The natural dialogue worker originally used a parser for field names without digits. That rejected service keys such as `Rooms_2__location` and prevented rolling feedback. Discard the entire affected run, preserve its receipts separately, and rerun from the start with the service-key parser. The 48-turn generator originally hashed its assignment before schema validation reordered properties. Its scorer verifies both the exact pre-validation digest and the validated packet representation while rejecting unknown properties. The 60-turn lock hashes the validated representation.
+
+### Service definitions and known routing
+
+The 12 original conversations form a development sample. The next 12 longest eligible conversations in the same seeded ordering supply a separate transfer sample. Keep these sets disjoint, store the original source digest list, and use the [published service definitions](https://github.com/google-research-datasets/dstc8-schema-guided-dialogue/blob/master/test/schema.json). Neither split shares conversations with the 123-case update study. Transfer is within one public corpus. It cannot rule out model exposure during training.
+
+Prepare `payload.json` using the natural study format plus definitions keyed by field name and one list of currently active service identifiers per user turn. Store labels privately with an additional split field. Include service names only from current and previous turn annotations, never the labeled values. Do not send the evaluator keys or split membership. Full history, full history with definitions, and service-scoped prompts run separately. The first two never receive routing annotations. The third uses the current service identifiers supplied by the benchmark, requests only matching fields, and reads only earlier exchanges assigned to that service. It skips unrelated turns. It keeps values for all inactive fields.
+
+```sh
+# Evaluator, exploratory filtering of the development sample, requires routes.json
+node scripts/service-replay.mjs "$B/endurance"
+# Isolated worker, definition and routing comparison
+node scripts/service-worker.mjs payload.json rows.jsonl
+# Evaluator for both splits
+node scripts/score-service-context.mjs "$B/services" > "$B/services/report.json"
+node scripts/continuity-report.mjs "$B"
+```
+
+Retaining an earlier nonmissing value when a response is UNKNOWN is an exploratory output policy. It shares the inference path because previous outputs do not influence the prompt in these arms. The last-observed annotation rule favors retention. Never apply this to a user explicitly withdrawing or erasing a preference. A host without trustworthy routing information cannot assume the same cost or quality. The study does not include the cost of predicting a service name.
+
+The final viewer has separate tabs for each study, including the service transfer sample. Hover the plot or adjust the turn slider to compare cumulative values. Select a method in the legend to highlight its line. The CSV includes the method and study identifiers, observations, correct decisions and fields, request counts, input/output tokens, total provider or ledger time, median and P95.
+
+### Describing old choices versus reinstating them
+
+The 60-turn scripts exposed a repeatedly mishandled quotation. To investigate its mechanism we wrote 36 new minimal pairs. Both speakers in a pair are the same authorized person with a known current and earlier value. One utterance refers to the earlier choice without making it current. The other brings it back. The wording, subject and values are evaluator-authored. There is no random sample of real user intentions.
+
+Each private task supplies an opaque ID, subject, field, current and old values, and three messages. Keep pair identity and the change label only in the evaluator keys. The worker runs a focused ledger action prompt without a separate old-value hint and a targeted YES/NO check with the old value identified. The check has more explicit context and a simpler job. It is only applicable when a historical candidate is known.
+
+```sh
+node scripts/reaffirm-worker.mjs questions.json rows.jsonl
+node scripts/score-reaffirm.mjs "$B/reaffirm" > "$B/reaffirm/report.json"
+```
+
+Treat KEEP as no change. UNDO or SET of the named previous value proposes restoration. Mark everything else as an unusable response. The simulated selective path requests confirmation only upon proposed restoration. Measure both correct per pair, false restorations, true reversals preserved and the cost of serial confirmation. Invalid results fail. This is a diagnostic branch without live approval or execution authority. Do not retrospectively substitute these calls into the earlier 60-turn trajectories.
+
+The service report also includes a post hoc full-history control with the same retention rule and no field definitions. The original score file is retained separately. Do not infer that retaining an older value is appropriate when the user has explicitly withdrawn it.

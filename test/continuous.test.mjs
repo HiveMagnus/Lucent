@@ -191,3 +191,121 @@ test('numeric service suffix is accepted in both worker feedback and evaluator r
     assert.equal(policy.all.correct, 12);
   }
 });
+import { testDisagreement } from '../scripts/continuity-disagreement.mjs';
+test('disagreement replay bills both trackers and a conditional reread without correcting the original ledger', async () => {
+  const events = [];
+  await collect(
+    [game],
+    adapter,
+    async (p, format, m, i) => {
+      if (m === 'ledger') return output(p, { action: 'KEEP', value: '' });
+      if (m === 'edits')
+        return output(p, { venue: i === 0 ? 'Fox Hall' : i === 3 ? 'Elm' : '=', music: '=', host: '=' });
+      return output(p, { venue: i < 3 ? 'Fox Hall' : 'Elm', music: '?', host: '?' });
+    },
+    (r) => events.push(r),
+  );
+  const r = await testDisagreement([[game], keys, events], adapter);
+  assert.equal(r.flags.repairs, 8);
+  assert.equal(r.flags.harms, 0);
+  assert.equal(r.summary.all.calls, 16 * 2 + 8);
+  assert.equal(r.summary.all.correct, 24);
+  assert.equal(r.versusLedger.repairs, 24);
+});
+import { collect as transfer } from '../scripts/continuity-transfer.mjs';
+import { scoreTransfer } from '../scripts/score-transfer-long.mjs';
+test('paired prompts retain independent ledgers and every extra request is charged', async () => {
+  const events = [];
+  await transfer(
+    [game],
+    adapter,
+    async (p, f, m, i) =>
+      output(
+        p,
+        m === 'focused' || m === 'ledger'
+          ? m === 'focused' && i === 0
+            ? { action: 'SET', value: 'Fox Hall' }
+            : { action: 'KEEP', value: '' }
+          : { venue: '?', music: '?', host: '?' },
+      ),
+    (r) => events.push(r),
+  );
+  const report = await scoreTransfer([[game], keys, events], adapter);
+  assert.equal(report.policies.focused.all.correct, 3);
+  assert.equal(report.policies.ledger.all.correct, 0);
+  assert.equal(report.calls, 2 * 24 + 3 * 16);
+  assert.equal(report.tokens, report.calls * 62);
+});
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { read } from '../scripts/score-continuous.mjs';
+test('field-order recovery requires both original and validated packet identity', (ctx) => {
+  const dir = mkdtempSync(join(tmpdir(), 'continuity-digest-'));
+  ctx.after(() => rmSync(dir, { recursive: true, force: true }));
+  const save = (file, value) => writeFileSync(join(dir, file), JSON.stringify(value));
+  const { id, owners, subject, turns } = game;
+  save('lock.json', { assignment: digest([{ id, owners, subject, turns }]), labels: digest(keys) });
+  save('keys.json', keys);
+  save('rows.jsonl', {});
+  save('questions.json', [{ id, subject, owners, turns }]);
+  assert.equal(read(dir)[0][0].subject, subject);
+  save('questions.json', [{ id, subject: 'different', owners, turns }]);
+  assert.throws(() => read(dir), /changed/);
+  save('questions.json', [{ id, subject, owners, turns, expected: 'not allowed' }]);
+  assert.throws(() => read(dir));
+});
+import { run as domainRun } from '../scripts/service-context.mjs';
+import { score as serviceScore } from '../scripts/score-service-context.mjs';
+test('known-service routing preserves values across topic switches and bills only relevant requests', async () => {
+  const values = { Books_1__author: 'Lee', Trips_1__location: 'Rome', Books_1__title: 'Moon' };
+  const e = {
+    id: t.id,
+    fields: Object.keys(values),
+    turns: Array(24).fill('Thanks'),
+    definitions: { ...values },
+    routes: Array.from({ length: 12 }, (_, i) => [i === 0 ? 'Books_1' : i === 1 ? 'Trips_1' : 'Other_1']),
+  };
+  const events = [];
+  await domainRun(
+    [e],
+    async (p, f) => output(p, Object.fromEntries(f.json_schema.schema.required.map((k) => [k, values[k]]))),
+    (r) => events.push(r),
+  );
+  const states = Array.from({ length: 12 }, (_, i) =>
+    Object.fromEntries(e.fields.map((k) => [k, [i === 0 && k === 'Trips_1__location' ? '?' : values[k]]])),
+  );
+  const r = serviceScore([e], [{ id: t.id, split: 'transfer', states }], events);
+  assert.equal(r.calls, 26);
+  assert.equal(r.transfer.policies.routed.all.correct, 12);
+  assert.equal(r.transfer.policies.routed.all.calls, 2);
+  assert.equal(r.transfer.policies.history.all.correct, 11);
+});
+import { run as verifyOld } from '../scripts/reaffirm.mjs';
+import { score as oldScore } from '../scripts/score-reaffirm.mjs';
+test('a reinstatement check can veto a mistaken change, paying for verification on candidates only', async () => {
+  const items = ['The notes still say East.', 'Use East again.'].map((text, i) => ({
+    id: String(i).repeat(32),
+    field: 'city',
+    subject: 'event',
+    old: 'East',
+    current: 'West',
+    turns: [
+      { speaker: 'Jo', text: 'Hi' },
+      { speaker: 'Assistant', text: 'Your choice?' },
+      { speaker: 'Lee', text },
+    ],
+  }));
+  const k = items.map((t, i) => ({ id: t.id, group: 'pair', change: !!i })),
+    events = [];
+  await verifyOld(
+    items,
+    async (p, f) =>
+      output(p, f.json_schema.name === 'edit' ? { action: 'SET', value: 'East' } : p.includes('Use East again') ? 'YES' : 'NO'),
+    (r) => events.push(r),
+  );
+  const r = oldScore(items, k, events);
+  assert.equal(r.policies.focused.falseReinstatements, 1);
+  assert.equal(r.policies.selective.pairs, 1);
+  assert.equal(r.policies.selective.calls, 4);
+});

@@ -32,7 +32,14 @@ export function read(dir) {
   const input = JSON.parse(load('questions.json')),
     labels = JSON.parse(load('keys.json')),
     lock = JSON.parse(load('lock.json'));
-  if (digest(input) !== lock.assignment || digest(labels) !== lock.labels) throw Error('Assignment changed');
+  if (digest(labels) !== lock.labels) throw Error('Labels changed');
+  if (digest(input) !== lock.assignment) {
+    // The 48-turn assignment was hashed before Zod reordered the top-level keys.
+    // Recreate both exact representations, refusing any additional or missing data.
+    const original = packet.parse(input).map(({ id, owners, subject, turns }) => ({ id, owners, subject, turns }));
+    if (digest(original) !== lock.assignment || digest(packet.parse(original)) !== digest(input))
+      throw Error('Assignment changed');
+  }
   return [
     input,
     labels,
