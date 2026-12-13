@@ -291,3 +291,27 @@ test('reconciliation checks the withdrawn source even after a subsequent choice'
   revoke = false;
   assert.equal(l.pending('room').status, 'withdrawn');
 });
+
+test('only a definitive restart refusal restores the previous owner head and permits erasure', async (t) => {
+  const { ledger: l, j } = open(t);
+  j.setMode('advise');
+  const [a] = l.apply(batch(1, item(1, null, 'choose', { persist: true })));
+  l.claim('room');
+  l.acknowledge('room', a, 'saved');
+  const [r] = l.apply(batch(2, item(2, a, 'choose', { persist: true, restart: true })));
+  const error = Object.assign(new Error('refusal'), { statusCode: 409, details: { detail: 'another writer' } });
+  const client = {
+    workspaceId: 'a',
+    reconcilePreference: async () => {
+      throw error;
+    },
+  };
+  await assert.rejects(l.reconcile('room', client, 'agent'), /refusal/);
+  assert.equal(l.read('room').head, r);
+  error.details.detail = 'No verified termination';
+  await assert.rejects(l.reconcile('room', client, 'agent'), /refusal/);
+  assert.equal(l.read('room').head, a);
+  assert.equal(l.pending('room'), null);
+  l.apply(batch(3, item(3, a, 'withdraw', { persist: true, erase: true })));
+  assert.equal(l.pending('room').status, 'withdrawn');
+});

@@ -115,6 +115,7 @@ export class PreferenceLedger {
     // Derive the outbox from the same transaction as the owner event. This also
     // recovers pre-upgrade journals without rewriting their immutable records.
     const fences = new Map<string, Fence>();
+    const refused = new Set<string>();
     let after = 0;
     for (;;) {
       const page = this.journal.events(this.namespace, after, 500);
@@ -140,6 +141,15 @@ export class PreferenceLedger {
             }
           }
         }
+        if (r.kind === 'preference_restart_refused_v1') {
+          const { field: name, revision } = receipt.omit({ memory: true }).parse(r.data);
+          const fence = fences.get(name);
+          if (fence?.mode !== 'restart' || fence.revision !== digest(['boundary', revision]))
+            throw Error('Unexpected restart refusal');
+          refused.add(revision);
+          if (fence.pending) claims.set(name, fence.pending);
+          fences.delete(name);
+        }
         if (r.kind === 'preference_fenced_v1') {
           const ack = receipt.parse(r.data);
           if (fences.get(ack.field)?.revision !== ack.revision) throw Error('Unexpected reconciliation receipt');
@@ -163,7 +173,14 @@ export class PreferenceLedger {
       }
       if (page.length < 500) break;
     }
-    return { events, receipts, claims, fences, entries: events.flatMap((e) => e.entries) };
+    return {
+      events,
+      receipts,
+      claims,
+      fences,
+      refused,
+      entries: events.flatMap((e) => e.entries).filter((e) => !refused.has(e.revision)),
+    };
   }
   private check(e: Entry) {
     if (this.host.allows(this.owner, e.field, e.source) !== true) throw Error('Preference evidence unavailable');
@@ -269,14 +286,32 @@ export class PreferenceLedger {
       throw Error('Preference reconciliation unavailable or denied');
     this.bindAgent(owner);
     const { revision, supersedes, pending, mode } = fence;
-    const result = await client.reconcilePreference({
-      owner,
-      lineage: digest([this.namespace, name]),
-      revision,
-      supersedes,
-      pending,
-      mode,
-    });
+    let result;
+    try {
+      result = await client.reconcilePreference({
+        owner,
+        lineage: digest([this.namespace, name]),
+        revision,
+        supersedes,
+        pending,
+        mode,
+      });
+    } catch (error) {
+      // Never discard an uncertain request on a timeout, an arbitrary conflict or a 404.
+      const rejected = z
+        .object({ statusCode: z.literal(409), details: z.object({ detail: z.literal('No verified termination') }) })
+        .safeParse(error);
+      if (mode === 'restart' && rejected.success)
+        this.journal.db.transaction(() => {
+          this.enabled();
+          if (this.history().fences.get(name)?.revision === revision)
+            this.journal.append(this.namespace, 'preference_restart_refused_v1', {
+              field: name,
+              revision: intent.revision,
+            });
+        })();
+      throw error;
+    }
     const ack = receipt.parse({ field: name, revision, memory: result.id });
     this.journal.db.transaction(() => {
       this.enabled();
@@ -298,17 +333,19 @@ export class PreferenceLedger {
     const b = preferenceBatch.parse(input);
     if (new Set(b.changes.map((c) => c.field)).size !== b.changes.length) throw Error('Ambiguous field update');
     return this.journal.db.transaction(() => {
-      const { events, entries, claims, receipts, fences } = this.history();
+      const { events, entries, claims, receipts, fences, refused } = this.history();
       const event = digest(b.event),
         commit = digest(b);
       const duplicate = events.find((e) => e.event === event);
       if (duplicate) {
+        if (duplicate.entries.some((e) => refused.has(e.revision))) throw Error('Restart refused');
         if (duplicate.commit !== commit) throw Error('Conflicting delivery');
         for (const e of duplicate.entries) this.evidence(entries, e);
         return duplicate.entries.map((e) => e.revision);
       }
       if ((events.at(-1)?.sequence ?? 0) >= b.sequence) throw Error('Out of order preference event');
       const updates = b.changes.map((c) => {
+        if (fences.get(c.field)?.mode === 'restart') throw Error('Retry pending restart before changing the field');
         const lineage = entries.filter((e) => e.field === c.field);
         if ((lineage.at(-1)?.revision ?? null) !== c.expected) throw Error('Stale preference head');
         if (c.source.role !== (c.operation === 'propose' ? 'assistant' : 'user')) throw Error('Wrong evidence author');

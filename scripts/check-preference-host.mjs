@@ -68,7 +68,7 @@ export async function checkHost(dir, client, agent, adapter) {
     });
     const text = await r.text();
     assert.equal(r.status, status, text.slice(0, 180));
-    return status === 200 ? JSON.parse(text) : undefined;
+    return status === 200 || status === 409 ? JSON.parse(text) : undefined;
   }
   const read = { action: 'read' };
   const apply = (taskId, expected, status = 200) => call({ action: 'apply', taskId, expected }, status);
@@ -76,7 +76,7 @@ export async function checkHost(dir, client, agent, adapter) {
   try {
     await call(read, 401, 'wrong');
     await call(read, 403, mgmt, 'wrong');
-    const first = event('save room = den');
+    const first = event('save room =   den  ');
     for (const mode of ['off', 'observe']) {
       journal.setMode(mode);
       await apply(first, null, 403);
@@ -99,7 +99,8 @@ export async function checkHost(dir, client, agent, adapter) {
     await assert.rejects(client.getMemory(saves[0]));
     offline = true;
     await apply(event('save room = kitchen'), local.head, 409);
-    await call(read, 409);
+    const blocked = await call(read, 409);
+    assert.ok(blocked.pending && blocked.head && !('value' in blocked));
     runtime.close();
     await boot(false);
     await call(read, 404);
@@ -112,6 +113,11 @@ export async function checkHost(dir, client, agent, adapter) {
     enabled = false;
     await call(read, 403);
     enabled = true;
+    const refused = await apply(event('restart room = attic'), b.head, 409);
+    assert.equal(refused.pending, false);
+    assert.equal(refused.head, b.head);
+    assert.equal((await call(read)).value, 'kitchen');
+    assert.equal((await call({ action: 'retry' })).value, 'kitchen');
     const w = await apply(event('withdraw room'), b.head);
     assert.equal(w.value, null);
     await assert.rejects(client.getMemory(saves[1]));

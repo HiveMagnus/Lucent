@@ -98,7 +98,8 @@ export function managedPreferences(settings, client, authorized) {
         const verb = parts[1],
           withdraw = verb === 'withdraw' || verb === 'erase';
         if (withdraw === Boolean(parts[3]) || parts[3]?.trim() === '') throw Error('Invalid operation');
-        const start = withdraw ? 0 : t.prompt.length - parts[3].length;
+        const end = withdraw ? t.prompt.length : t.prompt.trimEnd().length;
+        const start = withdraw ? 0 : end - parts[3].trim().length;
         const last = journal.lastEvent(ledger.namespace, 'preference_event_v1');
         const seq = last ? z.object({ sequence: z.int().positive() }).parse(last.data).sequence : 0;
         tracker.record({ id: spec.owner, role: 'user' }, spec.owner, {
@@ -114,7 +115,7 @@ export function managedPreferences(settings, client, authorized) {
               ...(verb === 'temporary' ? { override: true } : {}),
               ...(verb === 'restart' ? { restart: true } : {}),
               ...(verb === 'erase' ? { erase: true } : {}),
-              source: { message_id: t.id, role: 'user', source_sha256: sha256(t.prompt), start, end: t.prompt.length },
+              source: { message_id: t.id, role: 'user', source_sha256: sha256(t.prompt), start, end },
             },
           ],
         });
@@ -125,17 +126,25 @@ export function managedPreferences(settings, client, authorized) {
       const ref = ledger.projection(name);
       if (ref && view.status === 'confirmed') {
         const remote = await client.readPreference({ ...ref, owner: spec.agent });
-        if (remote.state !== 'confirmed' || remote.value !== view.value) throw Error('Projection unavailable');
+        if (remote.state !== 'confirmed' || remote.value !== view.value?.trim()) throw Error('Projection unavailable');
       }
       if (!enabled() || ledger.read(name).head !== view.head) throw Error('Stale response');
       return {
         status: view.status,
         head: view.head,
-        value: view.value,
+        value: view.value?.trim() ?? null,
         reference: ledger.read(name).evidence?.revisions.at(-1)?.source.message_id ?? null,
       };
     }
-    return { execute, drain };
+    return {
+      execute,
+      drain,
+      recovery: () => {
+        if (!enabled()) return {};
+        const view = ledger.read(name);
+        return { head: view.head, pending: !!ledger.pending(name) };
+      },
+    };
   }
   return {
     name: 'lucent-preferences',
@@ -159,12 +168,19 @@ export function managedPreferences(settings, client, authorized) {
           return c.json({ error: 'denied' }, 403);
         const parsed = body.safeParse(await c.req.json().catch(() => null));
         if (!parsed.success) return c.json({ error: 'invalid owner request' }, 400);
+        let instance;
         try {
-          const instance = host(ctx);
+          instance = host(ctx);
           if (!instance) return c.json({ error: 'disabled or denied' }, 403);
           return c.json(await instance.execute(parsed.data));
         } catch {
-          return c.json({ error: 'unverified or pending', verified: false }, 409);
+          let recovery = {};
+          try {
+            recovery = instance?.recovery() ?? {};
+          } catch {
+            /* no disclosure without access */
+          }
+          return c.json({ error: 'unverified or pending', verified: false, ...recovery }, 409);
         }
       });
     },
