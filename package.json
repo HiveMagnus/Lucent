@@ -1,6 +1,6 @@
 {
   "name": "@hivemagnus/lucent",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "description": "Prospective self-modeling and controlled cognitive experiments for persistent agents",
   "license": "Apache-2.0",
   "type": "module",
@@ -11,10 +11,20 @@
     "./comparison": "./dist/comparison.js",
     "./style": "./dist/style.js",
     "./beliefs": "./dist/beliefs.js",
+    "./preferences": "./dist/preferences.js",
     "./screen": "./dist/screen.js",
     "./stats": "./dist/stats.js",
     "./journal": "./dist/journal.js",
     "./monitor": "./dist/monitor.js",
+    "./research": "./dist/research.js",
+    "./cognitive": "./dist/cognitive.js",
+    "./executive": "./dist/executive.js",
+    "./mechanism": "./dist/mechanism.js",
+    "./formalize": "./dist/formalize.js",
+    "./recognize": "./dist/recognize.js",
+    "./individuality": "./dist/individuality.js",
+    "./diagnostics": "./dist/diagnostics.js",
+    "./assay": "./dist/assay.js",
     "./corpus": "./dist/corpus/index.js"
   },
   "files": [
@@ -22,6 +32,9 @@
     "LICENSE",
     "README.md",
     "ACCEPTANCE.md",
+    "ADAPTIVE_PLAN.md",
+    "TEMPORAL_REVISION_PLAN.md",
+    "BLIND_STUDIES.md",
     "CHANGELOG.md"
   ],
   "engines": {
@@ -39,10 +52,10 @@
     "zod": "4.6.7"
   },
   "peerDependencies": {
-    "@hivemagnus/ardent": "^3.8.0"
+    "@hivemagnus/ardent": "^3.10.3"
   },
   "devDependencies": {
-    "@hivemagnus/ardent": "3.8.0",
+    "@hivemagnus/ardent": "3.10.3",
     "@types/node": "24.19.2",
     "hono": "4.13.23",
     "typescript": "6.0.3"

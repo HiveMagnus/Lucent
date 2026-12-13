@@ -4,7 +4,7 @@ Lucent helps Ardent operators study how an agent selects evidence and calibrates
 
 ```console
 $ npm list --depth=0
-└── @hivemagnus/lucent@0.3.2
+└── @hivemagnus/lucent@0.4.0
 ```
 
 **Try it on its own.** Install the package with `npm install @hivemagnus/lucent`. To run a study, [load the extension in a compatible Ardent profile](#local-installation).
@@ -43,7 +43,7 @@ plugins:
   - '@hivemagnus/lucent'
 ```
 
-Restart the profile gateway. Lucent requires Ardent 3.8.0 or later in the 3.x line and declares plugin capability version 2. Ardent supplies versioned capabilities, model-boundary observations on both backends, the `regulate` hook, plugin-scheduled jobs, `plugins_config` settings, direct-task completion and private-memory projection. Emberfold 0.7.0 supplies fitted-message source dispositions and the attention manifest.
+Restart the profile gateway. Lucent requires Ardent 3.10.3 or later in the 3.x line and declares plugin capability version 2. Ardent supplies versioned capabilities, model-boundary observations on both backends, the `regulate` hook, plugin-scheduled jobs, `plugins_config` settings, direct-task completion and private-memory projection. Emberfold 0.7.0 supplies fitted-message source dispositions and the attention manifest.
 
 For managed agent definitions, the Studio deploy form offers Lucent when Magnus reports the reviewed archive on the selected node. Both the preflight and install use its version, npm archive integrity, and package-tree digest. The node retains the reviewed package across profile restarts.
 
@@ -76,7 +76,7 @@ ardent --profile lab lucent study-requests
 
 ## What the study measures
 
-Suite `evidence-selection/2` (design revision 3) replaces the first study, whose packets every arm answered correctly. Each run freezes its corpus, difficulty, decision rule and call ceiling before model discovery. The corpus is generated from a seed and recorded by digest.
+Suite `evidence-selection/2` (reference design revision 3) replaces the first study, whose packets every arm answered correctly. Each run freezes its corpus, difficulty, decision rule and call ceiling before model discovery. The corpus is generated from a seed and recorded by digest.
 
 - **Evidence selection** packets carry three to six sources: an operating register, signed amendments, later-issued but earlier-effective (superseded) amendments, amendments signed by someone other than the authorized signatory, signed effective-date corrections, unsigned drafts and future amendments. Higher levels state some dates relative to the issue date and mix prose, records, JSON and tables. A generator self-check confirms that each key is unambiguous under the rule stated in the question.
 - **Multi-hop lookup** packets chain two to four directory tables with look-alike keys, former entries and archived copies. Its evaluator compares the extension digits and the cited final table.
@@ -119,7 +119,7 @@ ardent --profile lab lucent review approve <review-id> narrow reasoning advice
 ardent --profile lab lucent review reject <review-id> mentions the evaluator
 ```
 
-Embedders may pass `lucent({ screenInfer })` to supply the screen model, preferably a different model or provider from the agent. Otherwise `plugins_config.lucent.screen` names a different model (preferred), and `LUCENT_SCREEN_BACKEND=llamacpp` uses the profile's own backend in a separate context. With none of them, every authored strategy goes to operator review. On Ardent 3.8.0 an admitted authored strategy reaches the host as `{ strategy: 'authored', text, revision, screened: true, screenReceipt }`, where the receipt is the screen record id.
+Embedders may pass `lucent({ screenInfer })` to supply the screen model, preferably a different model or provider from the agent. Otherwise `plugins_config.lucent.screen` names a different model (preferred), and `LUCENT_SCREEN_BACKEND=llamacpp` uses the profile's own backend in a separate context. With none of them, every authored strategy goes to operator review. On Ardent 3.10.3 an admitted authored strategy reaches the host as `{ strategy: 'authored', text, revision, screened: true, screenReceipt }`, where the receipt is the screen record id.
 
 ## Discovery from ordinary work
 
@@ -171,6 +171,144 @@ plugins_config:
 - Durable tables live in the profile SQLite journal. The projection outbox uses a stable source revision as the HiveMem idempotency key. Identity, profile administration, tool grants, and task cancellation remain with their host owners.
 
 See [acceptance coverage](ACCEPTANCE.md) for the experiments and limits of the current candidate. Lab evidence belongs in the ignored `output/` directory.
+
+## Development evidence
+
+Profile-hosted packet studies use design revision 4. Each run reserves a numbered attempt for the caller, model and evidence-selection question in the profile journal. The host generates a fresh seed, commits its digest and freezes a one-sided threshold of `0.05 / (i × (i + 1))` for attempt i. Both comparisons must pass. A rejected authored candidate stops the experiment. The standalone study API retains revision 3 behavior without an authority receipt.
+
+The analysis commitment precedes held-out inference. Digest receipts precede the reveal of scored answers. An interrupted evaluation can release partial evidence and cannot promote. A hard process exit can leave just the digests of unrevealed assignments. This isolation applies to model inputs in the trusted host. A plugin with database access is inside the trust boundary. Family accounting is local to the journal.
+
+Set `plugins_config.lucent.workspace_assay: true` on a lab profile and use Observe mode to enable `ardent --profile lab lucent study workspace`. This management-only llama.cpp task makes 96 bounded calls with eight synthetic relay cases and twelve conditions. It measures exact answer compliance, including the expected abstention under missing information. The task cannot activate a policy.
+
+`ardent --profile lab lucent episode <run-id> [after]` reads a page from `GET /api/v1/plugins/lucent/episodes/:id?after=0`. This profile-local endpoint returns up to 200 events, page-local dependency edges and observe-only signals. Follow the next cursor until null. The Lab uses existing Magnus task events for its evidence views. The `/diagnostics` package export compares 40 calibration and 40 evaluation trajectories within one model/domain scope. Callers supply disjoint labeled trajectories with a pre-outcome cutoff. The graph is an execution record with inferred links, never a measurement of neural activity.
+
+To correct feedback, include the current outcome event sequence as `supersedes` in a profile-local `POST /feedback`. A stale correction conflicts. The original remains readable. The monitor scores the current revision and reports separate changes in accuracy and calibration across adjacent windows. Reflection consumes oldest-first batches of up to twelve records per group and retains deferred work.
+
+### Bounded trials
+
+Only an embedding host that provides a trusted `casualReply` classifier can authorize a conversational trial. The standard plugin has no classifier. The profile must already have promoted the exact screened local strategy in automatic mode. A study export cannot authorize it. After separate operator approval, use `lucent approve-trial <revision> <caller> <model>` or authenticated `POST /trials` with those fields (`owner` is the caller) and `approve: true`. Use `lucent suspend-trial <revision>` or `POST /trials/:id/suspend` to end it. The first of 20 reserved admissions, seven days, disqualifying change or suspension restores the prior policy and Observe mode. Off stays off. Reservations count even if later inference fails.
+
+## Adaptive metacognition candidate
+
+Use a dedicated llama.cpp lab profile with Ardent 3.10.3 or later in the 3.x line. Enable `plugins_config.lucent.adaptive: true`, start in Observe, and select a study concurrency of 1–4 within the available provider capacity. This capability is off by default. The evidence-selection and workspace suites remain available independently.
+
+```sh
+ardent --profile lab lucent cognitive pilot
+ardent --profile lab lucent campaigns
+ardent --profile lab lucent cognitive full
+ardent --profile lab lucent cognitive simulation
+```
+
+The pilot uses 384 calls. The full campaign uses 1,152 development, 960 confirmation and 320 transfer calls. The synthetic simulation uses 84 calls. Each inference has a 64-output-token ceiling. A campaign runs as a management task with a 150-minute upper limit, subject to the host deadline. Reserve enough time before launch. Pausing takes effect at the next boundary of at most 96 calls. A restart during a batch records an interruption and never retries ambiguous work. Use `pause <campaign-id>`, `resume <campaign-id>` and `cancel-campaign <campaign-id>`. An interrupted batch requires a new attempt. Keep the original journal for multiplicity accounting.
+
+The assignment matrix pairs each case with six prompt conditions or five frozen controllers. One letter identifies an answer. A unique explicit answer on its own line can earn semantic credit even with extra text. Only an exact correct response is usable. Missing or ambiguous answers stay in the denominator. This is constrained response selection. It does not evaluate the quality of unrestricted writing. The simulation experiment separately scores state predictions against deterministic transitions.
+
+The selector shrinks family-specific paired improvements toward the pooled operation effect using four additional observations. It requires at least eight pairs, two net repairs and a positive adjusted estimate. It breaks ties using tokens then elapsed time and otherwise continues. The family choices are frozen before independent testing. The decision requires five percentage points over all controls, exact one-sided paired tests under the allocated threshold, full scoring, no family regression against baseline on usable answers or format, and positive transfer gains against every control. A report alone cannot activate a controller.
+
+For ordinary tasks, configure the existing monitoring sample rate and explicit family prefix matchers using the benchmark family names. Automatic admission is restricted to the matching caller, model, current build, profile generation at approval and available host pass. A controller uses fixed reconsideration templates within existing Ardent bounds. The six benchmark prompt conditions and nine operation descriptions are distinct. Delegation remains request-only. No controller can grant new tools or modify host policy. Existing source-packet and conversational trials retain their original controls.
+
+### Profile management
+
+Use the authenticated plugin prefix for these routes. Studio uses the existing Magnus task relay and an additive study capability list. Profile-local controller promotion requires explicit operator action and a qualifying local matrix. Imported reports have no authority.
+
+- Read `GET /interventions`, `/effectiveness`, `/controllers`, `/decisions`, `/failures`, `/simulations`, or `/replays`. Event lists accept an `after` sequence cursor. The CLI uses the corresponding noun.
+- Submit `POST /campaigns` with a stage of pilot or full and a unique request UUID. Read `GET /campaigns`, `/campaigns/:id`, or `/campaigns/:id/cases?stage=development&batch=0`. Case pages require reveal. Pause, resume or cancel by posting to the corresponding campaign subpath.
+- Submit `POST /replays` with campaign UUID, caseId and request UUID. Read `GET /replays/:id` with the returned task ID. CLI `replay <campaign-id> <case-id>` reconstructs a synthetic pilot or development case and compares two baseline calls against the other five conditions.
+- Use `POST /controllers/:id/promote` with the current generation or `promote-controller <campaign-id> <generation>`. The profile must be in automatic mode. Rollback uses the existing active policy revision.
+
+See [the adaptive acceptance ledger](ADAPTIVE_PLAN.md) for live and fixture boundaries.
+
+### Conditional intervention studies
+
+With the adaptive setting enabled, run these observation-only studies through the Cognitive Lab or the management profile. Each uses 144 synthetic cases, four inferences per case, six batches of 96 calls and a 64-token output limit. They have no policy activation path.
+
+- `ardent --profile lab lucent cognitive selective` compares the first answer, an identical repeat, a neutral review and a targeted review. Both review prompts receive the same normalized draft choice. The conditional rule uses the targeted review only for conflicting records under the exact key. Its matched control spends a neutral review on exactly the same cases. All other cases reuse the first response. Calls and tokens per strategy include the first pass where applicable.
+- `ardent --profile lab lucent cognitive filtering` tests a deterministic preprocessing rule on two-hop and three-hop routing problems. The experimental arm removes expired rows only when the same source has exactly one current row. A length control removes the same number of comment rows. The two controls have equal character counts, with actual token counts reported separately. All conditions use fresh model contexts. The filter operates only on the generated schema.
+
+Each test locks its cases and criteria before inference, records commitments, and reveals normalized results only after all batches complete. The primary comparisons require at least five percentage points of improvement against both controls with exact one-sided paired tests and positive gains against both controls on transfer. Unparsed responses prevent support. Repeated runs consume the profile's decreasing significance allocation. Filtering reserves the first allocation for the preceding investigation. Keep the journal across repeated tests. A new disposable profile cannot recover another profile's attempt count.
+
+Use `lucent evidence <task-id> [after-sequence]` for the paginated audit trail. Inspect the analysis lock, per-call prompt and measurement digests, reveal seed, case records and final summary. An interrupted study retains partial receipts and cannot be scored as completed.
+
+### Choosing a reasoning method
+
+Run `ardent --profile lab lucent cognitive routing` in an adaptive-enabled, isolated llama.cpp profile in Observe mode. The Lab offers **Method selection** only on profiles advertising `lucent-routing/1`. The study makes 384 real model calls in four batches. It never modifies an operating policy.
+
+The host supplies typed inputs. The portable `@hivemagnus/lucent/mechanism` module exports the strict `mechanismInput` schema, pure `choose(input)` and asynchronous `dispatch(input, languageCallback, signal)`. The latter calls the supplied callback only for a language request. The embedding host owns its limits and permissions. No automatic interception of user messages occurs.
+
+- Links follow unique current edges to a declared terminal. Cycles, missing edges, competing edges and ambiguous terminals cause abstention.
+- Calculations support bounded sequences of integer addition, subtraction and multiplication. Unsafe intermediate values cause abstention.
+- Memory uses an exact key and the newest applicable revision from supplied records. Conflicting values at that revision cause abstention. The module does not query a live memory store.
+- Language requests go to the host model. Invalid input does not trigger a fallback call.
+
+The rule-based selector receives no answer options or key. Development identifies which non-model methods to enable from 48 cases. Each must have at least eight cases, zero errors and an improvement over the first model response. The study locks the enabled set before 96 fresh cases and 48 transfer cases. Each model prompt runs twice. The fixed and learned strategies reuse the first response when model output is needed. Their token totals are estimates of conditional use. The benchmark separately scores semantic agreement and exact usable responses.
+
+A supported result requires at least five percentage points over each model control, both exact paired tests passing the allocated threshold, positive transfer gains and no routing error. The fixed comparison indicates whether learning contributed. Inspect the assignment lock, routing choices, decisions and normalized case receipts through the paginated evidence command. Private logs belong outside version control.
+
+### Natural language studies
+
+The adaptive lab capability includes three read-only comparisons in Observe mode. Use an isolated llama.cpp profile. Each call permits 96 output tokens and each batch permits at most 96 calls. No language study promotes a policy.
+
+- `ardent --profile lab lucent cognitive natural` runs 144 synthetic requests with a direct answer and two independent contexts on the same model (432 calls). It compares direct responses, compact structured extraction, checking referenced words and numbers, exact agreement between two extraction prompts, and falling back to the direct response. Only the source-check comparison was designated for confirmation. The benchmark grades ordinary writing requests by whether the model identifies the need for a language response. It does not judge the quality of that writing.
+- `ardent --profile lab lucent cognitive contrast` runs 20 hand-written pairs with a changed premise or intent (80 calls). Both sides must be correct for a pair to pass. This is an exploratory diagnostic.
+- `ardent --profile lab lucent cognitive boundary` compares two direct answers with an independently executed constrained parser and model fallback. It assigns 96 fresh and 48 transfer cases. The design allows up to 432 calls. When exactly half of the requests parse, the three strategies together use 360 calls. The comparison uses only complete sentences from a restricted grammar of named links and revision records.
+
+The `/formalize` export provides experimental extraction parsing. Word and number checks cannot establish that the model preserved units, roles, negation or intent. Do not treat an extracted frame as authority. The `/recognize` export provides `routeText(text)` for inspecting a constrained decision and `answerText(text, languageCallback, signal)` for opt-in dispatch. Only a complete recognized input can reach the typed solver. Its identifiers are case insensitive. A recognized unresolved task returns a clarification decision with a null value. Unrecognized requests reach the caller's language callback unchanged. The host remains responsible for callback permissions and budgets. Neither API intercepts ordinary conversations.
+
+Study events retain input and answer digests, aggregate measurements and normalized verdicts. Verify the case commitments against the revealed seed by case ID or pair and side. Concurrent receipts can arrive in any order. The Lab displays response coverage and error counts separately.
+
+## Blinded external evaluations
+
+The [independent language study guide](BLIND_STUDIES.md) describes the offline source-checkout harness, question-only inference worker, locked analysis scripts and audit. These studies use independently published data, including human-written word problems and reading questions. They do not activate a controller or affect ordinary tasks. Keep source datasets, private labels, inference receipts and reports outside version control.
+
+The [judgment and selective review studies](BLIND_STUDIES.md#judgment-and-selective-review) distinguish a risky question from a repairable answer, compare review budgets, and test whether conflicting judgments can help prioritize inspection. They run offline with explicit answerable and unanswerable controls. New experiments do not change live review or refusal behavior.
+
+See the [reasoning budget replay](BLIND_STUDIES.md#reasoning-budget-replay) to compare direct answers, review and selective retries with reasoning enabled or disabled. The [fixed-candidate study](BLIND_STUDIES.md#fixed-candidate-premise-checks) isolates the effect of reasoning on premise checks and measures repairs and regressions.
+
+The [ambiguity study](BLIND_STUDIES.md#ambiguity-and-clarification) measures whether the model can map multiple interpretations to answers or ask a targeted question before answering.
+
+The [multi-turn intent study](BLIND_STUDIES.md#multi-turn-intent-reconstruction) compares keeping the transcript with generating a separate summary, including the cost of both inference calls and the risk of losing constraints.
+
+The [interrupted-dialogue experiments](BLIND_STUDIES.md#selective-reconstruction-and-source-recall) compare selective intent reconstruction, full history, recent turns and prior user evidence recovered with Emberfold.
+
+The [temporal revision experiment](BLIND_STUDIES.md#temporal-preference-revision) compares a complete reconstruction with applying one change to a source-backed preference history. See the [cross-project plan](TEMPORAL_REVISION_PLAN.md) for Lucent, Emberfold and HiveMem.
+
+## Host-driven preference revisions
+
+The optional `@hivemagnus/lucent/preferences` export provides `PreferenceLedger` for hosts
+using the existing Lucent journal. It adds no journal tables, routes or automatic model
+calls. A host constructs a ledger per workspace, profile, user, conversation and task.
+It must supply an `allows` check against authorized original messages, including role,
+owner, digest, span, expiry and redaction. Off mode refuses ledger operations. Nothing
+calls the ledger automatically on ordinary tasks.
+
+Use `citePreferencePatch` to identify candidate source spans from a typed field patch.
+It requires a unique, case-insensitive whole-phrase match and preserves original UTF-16
+offsets. A matched phrase is evidence of a mention. The host decides whether the user
+actually confirmed a choice. Never apply model output directly as a trusted event.
+
+- Submit a stable event ID, monotonic sequence, effective timestamp and one change per
+  field to `apply`. Use the last observed field head as `expected`, initially null.
+  Choose, propose, accept, reject, question and undo are separate operations. Acceptance
+  or rejection names the proposal revision. A stale or ambiguous batch fails atomically.
+- `read(field)` separates the confirmed revision from pending proposals and unresolved
+  questions. When unresolved, defer commitment. Resolve the returned evidence against
+  currently authorized history with Emberfold's `selectRevisionEvidence` and an explicit
+  token budget. The journal stores references and digests. Use opaque message IDs.
+- Private projection requires both a confirmed event with `persist: true` and an explicit
+  host `canPersist` decision. Invoke `publish` with a trusted value resolver, a matching
+  workspace HiveMem client supporting `projectPreference`, and the expected agent ID.
+  Retry an outstanding claim with the same evidence after a lost response. Only a verified
+  acknowledgement advances the projection. A local edit does not erase prior projections.
+  The host must propagate withdrawals to HiveMem and suppress access immediately on
+  permission changes. Memory cannot authorize an action.
+
+See the [three-project plan](TEMPORAL_REVISION_PLAN.md) and [lab protocol](BLIND_STUDIES.md#original-multi-service-conversations).
+
+The [continuous dialogue protocol](BLIND_STUDIES.md#continuous-dialogue) measures
+how errors accumulate across turns. The offline studies score speaker ownership,
+subtle corrections, earlier decisions lost during unrelated exchanges, restarts
+and periodic recovery. They use disposable histories and do not enable new
+ordinary-task behavior.
 
 ## Community
 

@@ -1,0 +1,317 @@
+import { createHash } from 'node:crypto';
+import { z } from 'zod';
+import type { Journal } from './journal.js';
+import { digest } from './research.js';
+
+const key = z.string().trim().min(1).max(160);
+const hash = z.string().regex(/^[0-9a-f]{64}$/);
+const scope = z.object({ workspace: key, profile: key, user: key, conversation: key, task: key }).strict();
+const field = z.string().regex(/^[a-z][a-z0-9_]{0,63}$/);
+const citation = z
+  .object({
+    message_id: key,
+    role: z.enum(['user', 'assistant']),
+    source_sha256: hash,
+    start: z.int().nonnegative(),
+    end: z.int().positive(),
+  })
+  .strict()
+  .refine((s) => s.end > s.start);
+const change = z
+  .object({
+    field,
+    expected: hash.nullable(),
+    operation: z.enum(['choose', 'propose', 'accept', 'reject', 'question', 'undo']),
+    proposal: hash.optional(),
+    source: citation,
+    persist: z.boolean().default(false),
+  })
+  .strict();
+const batch = z
+  .object({
+    event: key,
+    sequence: z.int().positive(),
+    effectiveAt: z.iso.datetime(),
+    changes: z.array(change).min(1).max(16),
+  })
+  .strict();
+const entry = change.extend({
+  revision: hash,
+  parent: hash.nullable(),
+  dependencies: z.array(hash),
+  sequence: z.int().positive(),
+  effectiveAt: z.iso.datetime(),
+});
+type Entry = z.infer<typeof entry>;
+type Scope = z.input<typeof scope>;
+type Reference = z.infer<typeof citation>;
+export type PreferenceBatch = z.input<typeof batch>;
+export interface PreferenceHost {
+  // The caller must verify ownership, role, source digest, offsets and current access.
+  allows(scope: Scope, field: string, source: Reference): boolean;
+  canPersist?(scope: Scope, field: string): boolean;
+}
+const kind = 'preference_event_v1';
+const stored = z.object({ event: hash, commit: hash, sequence: z.int().positive(), entries: z.array(entry) });
+const receipt = z.object({ field, revision: hash, memory: key });
+const committed = (e: Entry) => ['choose', 'accept', 'undo'].includes(e.operation);
+export function preferenceNamespace(input: Scope) {
+  return 'preference:' + digest(scope.parse(input));
+}
+
+// The journal stores references only. Exact values are resolved from authorized sources on each read.
+export class PreferenceLedger {
+  readonly namespace: string;
+  private readonly owner: Scope;
+  constructor(
+    private readonly journal: Journal,
+    owner: Scope,
+    private readonly host: PreferenceHost,
+  ) {
+    this.owner = Object.freeze(scope.parse(owner));
+    this.namespace = preferenceNamespace(this.owner);
+  }
+  private history() {
+    const events: ReturnType<typeof stored.parse>[] = [];
+    const receipts: z.infer<typeof receipt>[] = [];
+    const claims = new Map<string, string>();
+    let after = 0;
+    for (;;) {
+      const page = this.journal.events(this.namespace, after, 500);
+      for (const r of page) {
+        if (r.kind === kind) events.push(stored.parse(r.data));
+        if (r.kind === 'preference_claim_v1') {
+          const c = receipt.omit({ memory: true }).parse(r.data);
+          claims.set(c.field, c.revision);
+        }
+        if (r.kind === 'preference_ack_v1') {
+          const ack = receipt.parse(r.data);
+          receipts.push(ack);
+          claims.delete(ack.field);
+        }
+        after = r.seq;
+      }
+      if (page.length < 500) break;
+    }
+    return { events, receipts, claims, entries: events.flatMap((e) => e.entries) };
+  }
+  private check(e: Entry) {
+    if (this.host.allows(this.owner, e.field, e.source) !== true) throw Error('Preference evidence unavailable');
+  }
+  private evidence(entries: Entry[], head: Entry) {
+    const byId = new Map(entries.map((e) => [e.revision, e]));
+    const found = new Set<string>();
+    const visit = (e: Entry) => {
+      this.check(e);
+      if (found.has(e.revision)) return;
+      found.add(e.revision);
+      for (const ref of e.dependencies) {
+        const dep = byId.get(ref);
+        if (!dep || dep.field !== head.field || dep.sequence >= e.sequence)
+          throw Error('Invalid preference dependency');
+        visit(dep);
+      }
+    };
+    visit(head);
+    return entries
+      .filter((e) => found.has(e.revision))
+      .map((e) => ({
+        namespace: this.namespace,
+        field: e.field,
+        revision: e.revision,
+        source: e.source,
+        dependencies: e.dependencies,
+      }));
+  }
+  // Host adapters recheck current permissions and resolve only the cited value span.
+  async publish(
+    name: string,
+    resolve: (request: NonNullable<ReturnType<PreferenceLedger['pending']>>['evidence']) => string,
+    client: {
+      readonly workspaceId: string;
+      projectPreference: (input: {
+        owner: string;
+        lineage: string;
+        revision: string;
+        content: string;
+        supersedes: string | null;
+      }) => Promise<{ id: string }>;
+    },
+    agentId: string,
+  ) {
+    if (client.workspaceId !== this.owner.workspace) throw Error('Preference workspace mismatch');
+    const item = this.claim(name);
+    if (!item) return null;
+    const value = z.string().trim().min(1).max(4000).parse(resolve(item.evidence));
+    if (this.pending(name)?.revision !== item.revision) throw Error('Preference authorization changed');
+    const result = await client.projectPreference({
+      owner: key.parse(agentId),
+      lineage: item.lineage,
+      revision: item.revision,
+      content: value,
+      supersedes: item.supersedes,
+    });
+    this.acknowledge(name, item.revision, result.id);
+    return result.id;
+  }
+  private enabled() {
+    if (this.journal.state().mode === 'off') throw Error('Preferences disabled');
+  }
+  apply(input: PreferenceBatch) {
+    this.enabled();
+    const b = batch.parse(input);
+    if (new Set(b.changes.map((c) => c.field)).size !== b.changes.length) throw Error('Ambiguous field update');
+    return this.journal.db.transaction(() => {
+      const { events, entries } = this.history();
+      const event = digest(b.event),
+        commit = digest(b);
+      const duplicate = events.find((e) => e.event === event);
+      if (duplicate) {
+        if (duplicate.commit !== commit) throw Error('Conflicting delivery');
+        for (const e of duplicate.entries) this.evidence(entries, e);
+        return duplicate.entries.map((e) => e.revision);
+      }
+      if ((events.at(-1)?.sequence ?? 0) >= b.sequence) throw Error('Out of order preference event');
+      const updates = b.changes.map((c) => {
+        const lineage = entries.filter((e) => e.field === c.field);
+        if ((lineage.at(-1)?.revision ?? null) !== c.expected) throw Error('Stale preference head');
+        if (c.source.role !== (c.operation === 'propose' ? 'assistant' : 'user')) throw Error('Wrong evidence author');
+        const current = lineage.findLast(committed);
+        const dependencies: string[] = [];
+        if (c.operation === 'accept' || c.operation === 'reject') {
+          const proposal = lineage.find((e) => e.revision === c.proposal && e.operation === 'propose');
+          if (
+            !proposal ||
+            lineage.some(
+              (e) =>
+                e.sequence > proposal.sequence &&
+                (committed(e) || e.proposal === proposal.revision || e.operation === 'question'),
+            )
+          )
+            throw Error('Stale proposal');
+          dependencies.push(proposal.revision);
+        } else if (c.proposal) throw Error('Unexpected proposal');
+        if (c.operation === 'undo') {
+          const prior = lineage.find((e) => e.revision === current?.parent && committed(e));
+          if (!prior || !current) throw Error('No prior preference');
+          this.evidence(lineage, current);
+          dependencies.push(prior.revision);
+        }
+        const e = entry.parse({
+          ...c,
+          revision: digest([this.namespace, commit, c.field]),
+          parent: current?.revision ?? null,
+          dependencies,
+          sequence: b.sequence,
+          effectiveAt: b.effectiveAt,
+        });
+        if (e.persist && (!committed(e) || this.host.canPersist?.(this.owner, c.field) !== true))
+          throw Error('Persistence not authorized');
+        this.evidence([...lineage, e], e);
+        return e;
+      });
+      this.journal.append(this.namespace, kind, { event, commit, sequence: b.sequence, entries: updates });
+      return updates.map((e) => e.revision);
+    })();
+  }
+  read(name: string) {
+    this.enabled();
+    const { entries } = this.history();
+    field.parse(name);
+    const line = entries.filter((e) => e.field === name);
+    const current = line.findLast(committed);
+    const pending = line.filter(
+      (e) =>
+        e.operation === 'propose' &&
+        !line.some(
+          (x) => x.sequence > e.sequence && (x.proposal === e.revision || committed(x) || x.operation === 'question'),
+        ),
+    );
+    const open = line.findLast((e) => e.operation === 'question' || committed(e));
+    const selected = open?.operation === 'question' ? open : current;
+    return {
+      head: line.at(-1)?.revision ?? null,
+      confirmed: current?.revision ?? null,
+      unresolved: open?.operation === 'question',
+      proposals: pending.map((e) => {
+        this.check(e);
+        return e.revision;
+      }),
+      evidence: selected
+        ? { namespace: this.namespace, field: name, head: selected.revision, revisions: this.evidence(line, selected) }
+        : null,
+    };
+  }
+  // A persisted event is its own outbox entry. Coalesce unsent versions, retaining the last acknowledged predecessor.
+  pending(name: string) {
+    const view = this.read(name);
+    if (view.unresolved || !view.confirmed || this.host.canPersist?.(this.owner, name) !== true) return null;
+    const { entries, receipts, claims } = this.history();
+    const e = entries.find((x) => x.revision === (claims.get(name) ?? view.confirmed));
+    const previous = receipts.findLast((r) => r.field === name);
+    if (!e?.persist || previous?.revision === e.revision) return null;
+    return {
+      revision: e.revision,
+      field: name,
+      namespace: this.namespace,
+      supersedes: previous?.memory ?? null,
+      lineage: digest([this.namespace, name]),
+      evidence: { namespace: this.namespace, field: name, head: e.revision, revisions: this.evidence(entries, e) },
+    };
+  }
+  claim(name: string) {
+    return this.journal.db.transaction(() => {
+      const item = this.pending(name);
+      if (item && !this.history().claims.has(name))
+        this.journal.append(this.namespace, 'preference_claim_v1', { field: name, revision: item.revision });
+      return item;
+    })();
+  }
+  acknowledge(name: string, revision: string, memory: string) {
+    this.enabled();
+    const r = receipt.parse({ field: name, revision, memory });
+    this.journal.db.transaction(() => {
+      const { entries, receipts, claims } = this.history();
+      const e = entries.find((x) => x.field === name && x.revision === revision && x.persist);
+      const prior = receipts.findLast((x) => x.field === name);
+      if (prior?.revision === revision && prior.memory === memory) return;
+      if (
+        claims.get(name) !== revision ||
+        !e ||
+        (prior && entries.find((x) => x.revision === prior.revision)!.sequence >= e.sequence)
+      )
+        throw Error('Invalid projection acknowledgement');
+      this.journal.append(this.namespace, 'preference_ack_v1', r);
+    })();
+  }
+}
+
+// Convert a candidate patch into citations, never into automatic writes. The host
+// authenticates the speaker, checks the meaning and supplies the expected heads.
+export function citePreferencePatch(input: unknown, allowed: readonly string[], turn: unknown) {
+  const message = z
+    .object({ id: key, role: z.literal('user'), content: z.string().min(1).max(65536) })
+    .strict()
+    .parse(turn);
+  const fields = new Set(z.array(field).min(1).max(16).parse(allowed));
+  const patch = z.record(field, z.string().min(1).max(512)).parse(input);
+  return Object.entries(patch).map(([name, value]) => {
+    if (!fields.has(name) || !value.trim()) throw Error('Field outside requested scope');
+    // Match whole words while preserving UTF-16 offsets and the user's original spelling.
+    const literal = value.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp('(?<![\\p{L}\\p{N}_])' + literal + '(?![\\p{L}\\p{N}_])', 'giu');
+    const match = re.exec(message.content);
+    if (!match || re.exec(message.content)) throw Error('No unique literal evidence');
+    const start = match.index;
+    return {
+      field: name,
+      source: citation.parse({
+        message_id: message.id,
+        role: 'user',
+        source_sha256: createHash('sha256').update(message.content).digest('hex'),
+        start,
+        end: start + match[0].length,
+      }),
+    };
+  });
+}

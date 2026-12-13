@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+## 0.4.0 - 2026-12-13
+
+- Add continuous multi-speaker and multi-service studies with cumulative quality, token and latency accounting and restartable evidence replay.
+- Add an opt-in, host-driven preference ledger, cited free-form update replay and a durable three-project integration check. No ordinary-task hooks are activated.
+- Add offline temporal preference revision with verified Emberfold sources and a cross-project plan for private history.
+- Test selective reconstruction and Emberfold source recall after interruptions in separate offline dialogue studies.
+- Compare direct dialogue decisions, single-pass guidance and explicit intent reconstruction on multi-turn corrections and conflicts in an offline study.
+- Measure conditional answers, explicit clarification and response latency on paired ambiguous and clear reading tasks offline.
+- Compare reasoning on identical premise checks and evaluate neutral and evidence-focused reviewers against shared candidates offline.
+- Add a matched offline comparison of reasoning modes, accuracy, token costs and latency for reading and review.
+- Add offline judgment, selective review, disagreement triage and independent sentence-inference experiments.
+- Add offline, question-only inference studies for arithmetic and paired reading comprehension with digest-locked assignments and separate scoring.
+- Add natural language extraction, paired intent checks and constrained routing experiments with an opt-in text adapter.
+- Add the typed method dispatcher and a non-activating comparison against fixed dispatch and repeated model answers.
+- Compare selective second passes and expired-record filtering with paired, budgeted controls on synthetic tasks.
+
+- Add adaptive cognitive campaigns, controller comparisons, replay and state prediction. Require Ardent 3.10.3 for bounded fixed-sampling inference.
+
+- Add numbered evaluation attempts, staged results, corrected outcomes, recoverable reflection batches, dependency diagnostics, drift measurements, workspace experiments and bounded host-approved trial receipts.
+
 ## 0.3.2 - 2026-12-04
 
 - Parse Markdown-wrapped model JSON with bounded passes over the response text.

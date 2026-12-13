@@ -5,12 +5,13 @@ import { strategies } from '../dist/engine.js';
 
 const authoredText = 'Before answering, list which signed sources are in effect on the asked date.';
 
-async function study(onHypothesis) {
+async function study(onHypothesis, authority) {
   const corpus = studyCorpus(defaultSeed, 2),
     records = [],
     prompts = [];
   let label;
   const report = await runStudy({
+    authority,
     run: 'authored-fixture',
     owner: 'operator',
     signal: new AbortController().signal,
@@ -110,4 +111,21 @@ test('forecast prompts never carry the answer instruction', async () => {
     assert.ok(!p.prompt.includes('{id,ref,value}'), p.label);
     assert.ok(p.prompt.includes('Do NOT solve them now'), p.label);
   }
+});
+
+test('host authority locks the exact candidate before release and never substitutes a rejected revision', async () => {
+  const authority = { alpha: 0.025, index: 1 };
+  await assert.rejects(
+    study(async () => null, authority),
+    /requires clearance/,
+  );
+  const { records, report } = await study(
+    async (h) => ({ text: h.authored_strategy, revision: 'reviewed' }),
+    authority,
+  );
+  const position = (k) => records.findIndex((r) => r.kind === k);
+  assert.ok(position('analysis_lock') > 0 && position('analysis_lock') < position('sealed_result'));
+  assert.ok(position('reveal') > position('sealed_result') && position('reveal') < position('resolution'));
+  assert.equal(report.frozen.rule.maximumPValue, authority.alpha);
+  assert.notEqual(report.frozen.seed, defaultSeed);
 });

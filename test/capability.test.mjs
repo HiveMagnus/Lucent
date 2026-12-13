@@ -195,7 +195,7 @@ test('outcomes feed the monitor, discrepancies are journaled with evidence and b
     const kinds = h.journal.discrepancies({ family }).map((d) => d.kind);
     assert.ok(kinds.includes('repeated_failure'));
     assert.ok(kinds.includes('mismatch_streak'));
-    // Operator feedback is an outcome too; the first outcome wins.
+    // Replacing an outcome requires the current event sequence.
     const four = await h.runTask('Source packet: four');
     assert.equal((await h.call('POST', '/feedback', { task: four.task.id, correct: true })).status, 201);
     assert.equal((await h.call('POST', '/feedback', { task: four.task.id, correct: false })).status, 409);
@@ -205,6 +205,13 @@ test('outcomes feed the monitor, discrepancies are journaled with evidence and b
     assert.equal((await h.call('GET', '/discrepancies?kind=nope')).status, 400);
     const status = await h.call('GET', '/status');
     assert.equal(status.body.observation.outcomes, 4);
+    const correction = { task: one.task.id, correct: true, supersedes: outcome.seq };
+    assert.equal((await h.call('POST', '/feedback', correction)).status, 201);
+    assert.equal((await h.call('POST', '/feedback', correction)).status, 409);
+    const corrected = h.journal.beliefHead(belief.lineage);
+    assert.equal(corrected.supporting.length + corrected.contradicting.length, 4);
+    assert.equal(corrected.contradicting.length, 2);
+    assert.ok(h.journal.superseded(found[0].evidence));
     assert.ok(status.body.observation.discrepancies.total >= 3);
     assert.equal(status.body.settings.monitoring, true);
     assert.equal(status.body.capabilities.monitor, 1);

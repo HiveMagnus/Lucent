@@ -80,7 +80,7 @@ notes, or real user data, in code, tests, fixtures, docs, or commit messages:
 - Secrets live in the environment. Settings store only the *name* of a variable (`api_key_env`).
   Never log, journal, project or return a secret value.
 - Dependencies are pinned to exact versions and workflow actions to commit SHAs. `zod` is the only
-  runtime dependency. Ardent is a peer (`^3.8.0`) that the profile supplies, so Lucent uses the
+  runtime dependency. Ardent is a peer (`^3.10.3`) that the profile supplies, so Lucent uses the
   profile's own Ardent SDK instance and SQLite database rather than bundling either.
 - The entries in `package.json` `exports` are public API. Removing or reshaping one is a breaking
   change.
@@ -160,7 +160,7 @@ maintainer decision, not a refactor.
 
 ## Ardent versions
 
-Lucent declares plugin capability version 2 and needs Ardent 3.8.0 or later in the 3.x line. The
+Lucent declares plugin capability version 2 and needs Ardent 3.10.3 or later in the 3.x line. The
 development dependency pins the exact Ardent the tests run against. When Lucent starts using a
 newer Ardent capability, raise the peer range, the development pin and the README together, and
 keep the checks in `test/capability.test.mjs` and `test/selfmodel.test.mjs` in step: they validate

@@ -1,3 +1,4 @@
+import { digest } from './research.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { broadcast } from './interventions.js';
@@ -439,6 +440,8 @@ export async function runStudy(options: {
   run: string;
   owner: string;
   seed?: string;
+  /** Host-issued attempt index and precommitted per-attempt threshold. */
+  authority?: { alpha: number; index: number };
   /** Operator-chosen difficulty level. Must agree with `calibration` when both are given. */
   difficulty?: number;
   /** Output of `calibrate` for the same model; its choice and summary are frozen in the definition. */
@@ -467,6 +470,9 @@ export async function runStudy(options: {
   const { run, owner, record, calibration } = options;
   let authored: { text: string; revision: string } | null = null;
   const seed = options.seed ?? defaultSeed;
+  const policy = options.authority
+    ? { ...rule, maximumPValue: z.number().positive().max(rule.maximumPValue).parse(options.authority.alpha) }
+    : rule;
   if (calibration && calibration.seed === seed)
     throw Error('Calibration must use a seed separate from the promotion corpus');
   const calibrated = calibration?.selected ?? null;
@@ -483,20 +489,22 @@ export async function runStudy(options: {
     held = all.filter((p) => p.split !== 'discovery');
   const expected = held.map((p) => ({ packet: p.id, split: p.split as Trial['split'] }));
   const rows: Trial[] = [];
+  const sealed: Record<string, unknown>[] = [];
+  let revealed = false;
   const frozen = {
     suite,
-    designRevision,
+    designRevision: options.authority ? 4 : designRevision,
     evaluator: families['evidence-selection'].evaluator,
     families,
     splits: studyDesign,
-    rule,
+    rule: policy,
     statistics: {
       test: 'exact-mcnemar/one-sided-greater per comparator, intersection-union',
       interval: 'wilson/95',
       ceiling: 'any arm at or above ceilingAccuracy on held-out',
       calibration: 'brier, signed bias, ECE over 5 equal-width bins',
     },
-    seed,
+    seed: options.authority ? digest(seed) : seed,
     arms,
     expected,
     limits: { ...studyLimits, concurrency },
@@ -596,6 +604,19 @@ export async function runStudy(options: {
         authoredRevision: authored?.revision ?? null,
         proposed: hypothesis.authored_strategy ?? null,
       });
+      if (options.authority) {
+        if (hypothesis.authored_strategy && !authored) {
+          record('candidate_rejected', { reason: 'authored-revision-unavailable' });
+          throw Error('Authored revision requires clearance');
+        }
+        record('analysis_lock', {
+          definition: digest(frozen),
+          hypothesis: digest(hypothesis),
+          candidate: authored?.revision ?? hypothesis.strategy,
+          evaluator: digest(frozen.families),
+          ...options.authority,
+        });
+      }
       const selected = workspace(
         owner,
         'source-packets',
@@ -684,12 +705,21 @@ export async function runStudy(options: {
               forecast: commitments[i]!.probability,
             };
             batchRows.push(row);
-            record('resolution', { ...row, family: p.family, response: response ?? null, key: p.key });
+            const resolution = { ...row, family: p.family, response: response ?? null, key: p.key };
+            if (options.authority) {
+              sealed.push(resolution);
+              record('sealed_result', { packet: p.id, arm, digest: digest([seed, resolution]) });
+            } else record('resolution', resolution);
           }
         }
         return batchRows;
       });
       rows.push(...batches.flat());
+    }
+    if (options.authority && hypothesis) {
+      record('reveal', { seed, observed: rows.length });
+      revealed = true;
+      for (const resolution of sealed) record('resolution', resolution);
     }
     // Keep diagnostic probes outside the promotion corpus. Change only source order.
     const discrepancy = rows.find(
@@ -720,10 +750,14 @@ export async function runStudy(options: {
       }
     }
   } finally {
+    if (!revealed && sealed.length) {
+      record('partial_reveal', { seed, observed: sealed.length, activation: false });
+      for (const resolution of sealed) record('resolution', resolution);
+    }
     record('usage', ask.usage());
   }
   const usage = ask.usage();
-  const result = assess(expected, rows, rule);
+  const result = assess(expected, rows, policy);
   const calibrationMatches =
     !calibration ||
     (calibration.eligible && calibration.models.length === 1 && calibration.models[0] === usage.models[0]);

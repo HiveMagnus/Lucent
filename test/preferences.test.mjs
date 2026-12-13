@@ -1,0 +1,181 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SqliteDatabase } from '@hivemagnus/ardent/plugin-sdk';
+import { Journal } from '../dist/journal.js';
+import { PreferenceLedger } from '../dist/preferences.js';
+const scope = { workspace: 'a', profile: 'p', user: 'u', conversation: 'c', task: 't' };
+function open(t, path = ':memory:', host = { allows: () => true, canPersist: () => true }) {
+  const db = new SqliteDatabase(path);
+  t.after(() => {
+    db.close();
+  });
+  const j = new Journal(db);
+  return { db, j, ledger: new PreferenceLedger(j, scope, host) };
+}
+const item = (n, expected, operation = 'choose', opts = {}) => ({
+  field: 'room',
+  expected,
+  operation,
+  source: {
+    message_id: 'm' + n,
+    role: operation === 'propose' ? 'assistant' : 'user',
+    source_sha256: 'a'.repeat(64),
+    start: 0,
+    end: 1,
+  },
+  ...opts,
+});
+const batch = (n, ...changes) => ({ sequence: n, event: 'event-' + n, effectiveAt: '2026-12-12T12:00:00Z', changes });
+test('atomic fields, restart, delivery replay, ownership and stale writers', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'pref-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'journal.sqlite'),
+    { j, ledger } = open(t, path);
+  const first = batch(1, item(1, null), item(1, null, 'choose', { field: 'genre' }));
+  assert.throws(() => ledger.apply(first), /disabled/);
+  j.setMode('observe');
+  const [a, b] = ledger.apply(first);
+  const other = open(t, path).ledger;
+  assert.deepEqual(other.apply(first), [a, b]);
+  assert.throws(() => other.apply(batch(1, item(1, null))), /Conflicting/);
+  assert.throws(() => other.apply(batch(2, item(2, a), item(2, null, 'choose', { field: 'genre' }))), /Stale/);
+  assert.equal(ledger.read('room').head, a);
+  const [next] = ledger.apply(batch(3, item(3, a)));
+  assert.throws(() => other.apply(batch(4, item(4, a))), /Stale/);
+  assert.throws(() => other.apply(batch(2, item(2, next))), /order/);
+  const [undo] = other.apply(batch(4, item(4, next, 'undo')));
+  assert.deepEqual(
+    ledger.read('room').evidence.revisions.map((x) => x.revision),
+    [a, undo],
+  );
+  assert.equal(ledger.read('genre').confirmed, b);
+  assert.equal(new PreferenceLedger(j, { ...scope, user: 'other' }, { allows: () => true }).read('room').head, null);
+});
+test('only an authorized user accepts a specific active proposal and expired evidence fails closed', (t) => {
+  let blocked = false;
+  const { j, ledger: l } = open(t, ':memory:', { allows: (_o, _f, r) => !blocked || r.message_id !== 'm2' });
+  j.setMode('observe');
+  const [a] = l.apply(batch(1, item(1, null, 'propose')));
+  const [b] = l.apply(batch(2, item(2, a, 'propose')));
+  assert.deepEqual(l.read('room').proposals, [a, b]);
+  const [r] = l.apply(batch(3, item(3, b, 'reject', { proposal: a })));
+  assert.throws(() => l.apply(batch(4, item(4, r, 'accept', { proposal: a }))), /Stale/);
+  assert.throws(() => l.apply(batch(4, item(4, r, 'accept', { proposal: b, persist: true }))), /authorized/);
+  const [v] = l.apply(batch(4, item(4, r, 'accept', { proposal: b })));
+  assert.deepEqual(
+    l.read('room').evidence.revisions.map((x) => x.revision),
+    [b, v],
+  );
+  blocked = true;
+  assert.throws(() => l.read('room'), /unavailable/);
+  const [q] = l.apply(batch(5, item(5, v, 'question')));
+  assert.equal(l.read('room').unresolved, true);
+  assert.throws(() => l.apply(batch(6, item(6, q, 'undo'))), /prior/);
+  assert.throws(() => l.apply(batch(6, item(6, q, 'choose', { source: item(6, null, 'propose').source }))), /author/);
+});
+test('recover an in-flight projection after a lost reply before sending its successor', async (t) => {
+  const { j, ledger: l } = open(t);
+  j.setMode('observe');
+  const [a] = l.apply(batch(1, item(1, null, 'choose', { persist: true })));
+  await assert.rejects(
+    l.publish(
+      'room',
+      () => 'private value',
+      {
+        workspaceId: 'a',
+        projectPreference: async () => {
+          throw Error('lost');
+        },
+      },
+      'agent',
+    ),
+    /lost/,
+  );
+  const [b] = l.apply(batch(2, item(2, a, 'choose', { persist: true })));
+  assert.equal(l.pending('room').revision, a);
+  await l.publish(
+    'room',
+    () => 'private value',
+    {
+      workspaceId: 'a',
+      projectPreference: async (p) => {
+        assert.equal(p.revision, a);
+        return { id: 'first' };
+      },
+    },
+    'agent',
+  );
+  assert.equal(l.pending('room').supersedes, 'first');
+  assert.equal(l.pending('room').revision, b);
+  assert.throws(() => l.acknowledge('room', b, 'second'), /Invalid/);
+  assert.ok(!JSON.stringify(j.events(l.namespace)).includes('private value'));
+});
+import { citePreferencePatch } from '../dist/preferences.js';
+test('literal patch handles two changes, refuses made-up and ambiguous values, and never trusts another speaker', () => {
+  const turn = { id: 'm2', role: 'user', content: 'Play rock in the kitchen.' };
+  const fields = ['room', 'genre'];
+  const refs = citePreferencePatch({ room: 'kitchen', genre: 'rock' }, fields, turn);
+  assert.deepEqual(
+    refs.map((r) => turn.content.slice(r.source.start, r.source.end)),
+    ['kitchen', 'rock'],
+  );
+  for (const patch of [{ room: 'den' }, { venue: 'kitchen' }, { room: 23 }]) {
+    assert.throws(() => citePreferencePatch(patch, fields, turn));
+  }
+  assert.throws(() => citePreferencePatch({ room: 'kitchen' }, fields, { ...turn, content: 'kitchen or kitchen?' }));
+  assert.throws(() => citePreferencePatch({ room: 'kitchen' }, fields, { ...turn, role: 'assistant' }));
+});
+test('repeated revisions, a subject change, retraction and two pending offers do not cross tasks', (t) => {
+  const { ledger: l, j } = open(t);
+  j.setMode('observe');
+  let head = null;
+  for (let i = 1; i <= 4; i++) [head] = l.apply(batch(i, item(i, head)));
+  const next = new PreferenceLedger(j, { ...scope, task: 'another' }, { allows: () => true });
+  assert.equal(next.read('room').head, null);
+  const [p] = l.apply(batch(5, item(5, head, 'propose')));
+  const [q] = l.apply(batch(6, item(6, p, 'propose')));
+  const [r] = l.apply(batch(7, item(7, q, 'reject', { proposal: p })));
+  assert.deepEqual(l.read('room').proposals, [q]);
+  const [u] = l.apply(batch(8, item(8, r, 'undo')));
+  assert.equal(l.read('room').confirmed, u);
+  assert.deepEqual(l.read('room').proposals, []);
+  assert.throws(() => l.apply(batch(9, item(9, u, 'accept', { proposal: q }))), /Stale/);
+});
+test('source matching keeps original Unicode offsets, matches case and rejects embedded substrings', () => {
+  const turn = { id: 'm', role: 'user', content: '🎵 Use New York, not Yorktown.' };
+  const [r] = citePreferencePatch({ city: 'new york' }, ['city'], turn);
+  assert.equal(turn.content.slice(r.source.start, r.source.end), 'New York');
+  assert.throws(() => citePreferencePatch({ city: 'New Y' }, ['city'], turn));
+  assert.throws(() => citePreferencePatch({ city: 'N.*k' }, ['city'], turn));
+  assert.throws(() => citePreferencePatch({ city: 'York' }, ['city'], { ...turn, content: 'York or YORK' }));
+});
+test('publication checks workspace and consent before exposure and off mode blocks access', async (t) => {
+  let consent = true;
+  const { ledger: l, j } = open(t, ':memory:', { allows: () => true, canPersist: () => consent });
+  j.setMode('observe');
+  l.apply(batch(1, item(1, null, 'choose', { persist: true })));
+  const client = { workspaceId: 'wrong', projectPreference: async () => assert.fail() };
+  await assert.rejects(
+    l.publish('room', () => assert.fail(), client, 'test'),
+    /workspace/,
+  );
+  client.workspaceId = 'a';
+  await assert.rejects(
+    l.publish(
+      'room',
+      () => {
+        consent = false;
+        return 'test';
+      },
+      client,
+      'test',
+    ),
+    /authorization/,
+  );
+  assert.equal(l.pending('room'), null);
+  j.setMode('off');
+  assert.throws(() => l.read('room'), /disabled/);
+});
