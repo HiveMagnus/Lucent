@@ -168,3 +168,31 @@ Withdrawal prevented resurrection and another field remained usable. A separate
 synthetic profile check exercised the session controls and the read-only observer.
 No agent reply trial, automatic preference extraction or shared memory deployment
 was enabled by these tests.
+
+## Continuity readiness evidence
+
+The reproducible checks are separate from the historical model studies. Run
+`npm test`, `node scripts/check-archive.mjs` and the pinned integration gate.
+The gate requires locked builds, the Python SDK dependencies, Node 24.22.3 or
+26.13.1, Docker and two empty loopback stores. It sends no provider requests.
+
+| Layer | Evidence | Interpretation |
+| --- | --- | --- |
+| Retrieval | On 216 synthetic turns a separate research candidate selected the expected state 216 times and 27 source references matched. | Explicit updates with known speaker and field. |
+| Rendering | A copy-only prompt reproduced 216 supplied answers. | This does not measure reasoning. |
+| Reasoning | On 100 checkpoint probes in five constructed 200-turn histories, scoped context scored 72/100 and full context 58/100. On 50 fresh cases, scoped scored 44/50 and full 46/50. | Quality varied with turn order. |
+| Operations | The private three-product check requires restart, lost request, lost acknowledgment, purge, access and rollback checks. | A unit test or synthetic score alone does not establish operational readiness. |
+
+The historical single-model checkpoint runs used Qwen4-35B-A3B, thinking off,
+temperature zero, seed zero, and annotated aliases for both original and latest
+values. Inputs came from [Schema-Guided Dialogue](https://github.com/google-research-datasets/dstc8-schema-guided-dialogue)
+with original turns interleaved by speaker. At the 100 checkpoint probes the
+full and scoped arms used 327,728 versus 51,459 tokens and summed request time
+102.54 versus 48.36 seconds. On the fresh holdout they used 190,512 versus
+24,718 tokens and 67.23 versus 21.87 seconds. In-memory indexing at 200 turns
+averaged 1.84 ms for writes and 15.07 ms for 20 reads, excluding durable I/O.
+In the 40 stable controls, scoped context returned two different concrete
+values twice. In a separate historical confirmation control, 13 of 144 identical
+input pairs changed outcome. Treat small differences as exploratory. Correlated
+turns, restricted domain labels, model variation and held-out losses preclude
+general efficacy claims. No new inference or active trial is part of readiness.

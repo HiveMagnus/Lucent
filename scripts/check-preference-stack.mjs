@@ -1,3 +1,7 @@
+import { checkHost } from './check-preference-host.mjs';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+let labToken;
 // Synthetic only. Provide a dedicated, empty loopback Qdrant, never a shared store.
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
@@ -41,6 +45,7 @@ async function start() {
     scope: 'memories:read memories:write',
     exp: Math.floor(Date.now() / 1000) + 600,
   });
+  labToken = token;
   client = new HiveMem({ token, baseUrl: 'http://127.0.0.1:' + server.address().port, maxRetries: 0 });
   db = new SqliteDatabase(join(temp, 'journal.sqlite'));
   const j = new Journal(db);
@@ -76,7 +81,15 @@ function submit(operation, field, content, proposal, options = {}) {
     sequence,
     effectiveAt: new Date().toISOString(),
     changes: [
-      { field, operation, expected: ledger.read(field).head, source, proposal, persist: operation !== 'propose', ...options },
+      {
+        field,
+        operation,
+        expected: ledger.read(field).head,
+        source,
+        proposal,
+        persist: operation !== 'propose',
+        ...options,
+      },
     ],
   })[0];
 }
@@ -202,51 +215,99 @@ try {
     expiresAt: new Date(Date.now() + 500).toISOString(),
   });
   const principal = { agentId: owner, scopes: ['memories:read', 'memories:write'], rawClaims: {} };
+  if (process.env.LUCENT_ADAPTER) await checkHost(temp, client, owner, process.env.LUCENT_ADAPTER);
+  const python = spawn(process.env.PYTHON || 'python3', ['scripts/check-python-preferences.py'], {
+    env: { PATH: process.env.PATH, PYTHONPATH: resolve(memory, 'sdks/python/src') },
+    stdio: ['pipe', 'inherit', 'inherit'],
+  });
+  const finished = once(python, 'exit');
+  python.stdin.end(JSON.stringify({ owner, token: labToken, base_url: 'http://127.0.0.1:' + server.address().port }));
+  assert.equal((await finished)[0], 0);
+  console.log('PASS: Python sync and async SDK against the same durable server');
+  submit('choose', 'alternate', 'one');
+  await publish('alternate');
+  submit('choose', 'alternate', 'two', undefined, { override: true, persist: false });
+  assert.equal(await publish('alternate'), null);
+  assert.equal(ledger.projection('alternate'), null);
+  submit('choose', 'alternate', 'new', undefined, { restart: true });
+  await assert.rejects(publish('alternate'));
+  assert.throws(() => selectRevisionEvidence({ ...ledger.read('genre').evidence, max_tokens: 1 }, history), /BUDGET/);
+  assert.throws(
+    () => selectRevisionEvidence({ ...ledger.read('genre').evidence, max_tokens: 4096 }, []),
+    /UNAVAILABLE/,
+  );
+  assert.throws(
+    () =>
+      selectRevisionEvidence(
+        { ...ledger.read('genre').evidence, max_tokens: 4096 },
+        history.map((m) => ({ ...m, content: 'modified' })),
+      ),
+    /UNAVAILABLE/,
+  );
   const admin = { ...principal, scopes: ['admin:all'] };
-  const previous = submit('choose','local','original');
+  submit('choose', 'local', 'original');
   const initial = await publish('local');
-  submit('choose','local','never transmit',undefined,{persist:false});
+  submit('choose', 'local', 'never transmit', undefined, { persist: false });
   const suppressed = await publish('local');
   assert.ok(suppressed);
   await assert.rejects(client.getMemory(initial));
-  assert.equal((await client.getMemory(suppressed)).metadata.preference_state_v1,'withdrawn');
-  assert.equal(ledger.projection('local'),null);
+  assert.equal((await client.getMemory(suppressed)).metadata.preference_state_v1, 'withdrawn');
+  assert.equal(ledger.projection('local'), null);
   assert.ok(!JSON.stringify(store.snapshot()).includes('never transmit'));
-  const send = (field,custom)=>ledger.publish(field,value,{workspaceId:'default',...custom},owner);
-  for (const field of ['beforecommit','aftercommit']){
-    submit('choose',field,'blocked');
+  const send = (field, custom) => ledger.publish(field, value, { workspaceId: 'default', ...custom }, owner);
+  for (const field of ['beforecommit', 'aftercommit']) {
+    submit('choose', field, 'blocked');
     let delayed;
-    await assert.rejects(send(field,{projectPreference:async input=>{
-      delayed=input;
-      if(field==='aftercommit')await client.projectPreference(input);
-      throw Error('offline');
-    }}),/offline/);
-    await stop();await start();
-    submit('withdraw',field,'withdrawn here');
+    await assert.rejects(
+      send(field, {
+        projectPreference: async (input) => {
+          delayed = input;
+          if (field === 'aftercommit') await client.projectPreference(input);
+          throw Error('offline');
+        },
+      }),
+      /offline/,
+    );
+    await stop();
+    await start();
+    submit('withdraw', field, 'withdrawn here');
     let marker;
-    await assert.rejects(send(field,{reconcilePreference:async input=>{
-      marker=await client.reconcilePreference(input);
-      throw Error('lost suppression');
-    }}),/lost suppression/);
-    await stop();await start();
-    assert.equal(await publish(field),marker.id);
-    assert.equal(await publish(field),null);
+    await assert.rejects(
+      send(field, {
+        reconcilePreference: async (input) => {
+          marker = await client.reconcilePreference(input);
+          throw Error('lost suppression');
+        },
+      }),
+      /lost suppression/,
+    );
+    await stop();
+    await start();
+    assert.equal(await publish(field), marker.id);
+    assert.equal(await publish(field), null);
     await assert.rejects(client.projectPreference(delayed));
-    assert.equal((await client.getMemory(marker.id)).metadata.preference_state_v1,'withdrawn');
+    assert.equal((await client.getMemory(marker.id)).metadata.preference_state_v1, 'withdrawn');
   }
-  for(const field of ['deleted','expired','purged']){
-    submit('choose',field,'previous');
-    const id=await send(field,{projectPreference:input=>client.projectPreference({...input,...(field==='expired'?{expiresAt:new Date(Date.now()+600).toISOString()}:{})})});
-    if(field==='expired')await new Promise(resolve=>setTimeout(resolve,750));
-    else store.deleteMemory(principal,id);
-    if(field==='purged')store.purgeMemories(admin,{workspace_id:'default',dry_run:false});
-    await stop();await start();
-    await assert.rejects(client.getMemory(id,{includeHistory:true}));
-    submit('choose',field,'new consent',undefined,{restart:true});
-    const fresh=await publish(field);
-    assert.equal((await client.getMemory(fresh)).content,'new consent');
-    await assert.rejects(client.getMemory(id,{includeHistory:true}));
-    assert.equal(await publish(field),null);
+  for (const field of ['deleted', 'expired', 'purged']) {
+    submit('choose', field, 'previous');
+    const id = await send(field, {
+      projectPreference: (input) =>
+        client.projectPreference({
+          ...input,
+          ...(field === 'expired' ? { expiresAt: new Date(Date.now() + 600).toISOString() } : {}),
+        }),
+    });
+    if (field === 'expired') await new Promise((resolve) => setTimeout(resolve, 750));
+    else store.deleteMemory(principal, id);
+    if (field === 'purged') store.purgeMemories(admin, { workspace_id: 'default', dry_run: false });
+    await stop();
+    await start();
+    await assert.rejects(client.getMemory(id, { includeHistory: true }));
+    submit('choose', field, 'new consent', undefined, { restart: true });
+    const fresh = await publish(field);
+    assert.equal((await client.getMemory(fresh)).content, 'new consent');
+    await assert.rejects(client.getMemory(id, { includeHistory: true }));
+    assert.equal(await publish(field), null);
   }
   console.log('PASS: stale suppression, interrupted saves, withdrawal retries, deletion, expiry and purge recovery');
   store.deleteMemory(principal, winner.id);

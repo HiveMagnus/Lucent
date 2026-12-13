@@ -24,7 +24,7 @@ writeFileSync(
   join(dir, 'emberfold/index.js'),
   "export {sha256} from './integrity.js';export {selectRevisionEvidence,selectRevisionReview} from './revision-evidence.js';\n",
 );
-for (const file of ['ardent.mjs', 'session.mjs', 'worker.mjs', 'plugin.yaml', '__init__.py'])
+for (const file of ['managed.mjs','ardent.mjs', 'session.mjs', 'worker.mjs', 'plugin.yaml', '__init__.py'])
   copyFileSync('integrations/continuity/' + file, join(dir, file));
 const version = JSON.parse(readFileSync('node_modules/zod/package.json')).version;
 if (version !== JSON.parse(readFileSync('package.json')).dependencies.zod) throw Error('Unexpected dependency');

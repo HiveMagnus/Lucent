@@ -61,3 +61,47 @@ decision supersedes the draft. This is a session cache with no cross-chat search
 Adapter 0.2.1 marks a conflict as `unresolved review` and keeps both alternatives
 out of ordinary replies. Inspect `decision history room` for the two citations
 before requesting an approval identifier with `decision review room`.
+
+## Optional Ardent management binding
+
+The passive observer remains separate. To authorize explicit decisions in one profile, supply a
+private profile plugin factory returning `managedPreferences(binding, client, authorized)`
+from the staged `managed.mjs`. Bind one field to one existing direct session. The binding
+includes `profile`, `workspace`, authenticated human `owner`, private HiveMem `agent`,
+`session`, `task`, `field` and `definition`. Use a durable HiveMem client supporting
+reconciliation. The synchronous authorization callback must recheck access, consent and
+source retention for the binding. A revoked or redacted source must deny access. Never
+derive this callback or binding from a model response.
+
+The route requires Lucent advise mode, the Ardent management bearer and a separate
+owner credential of at least 32 characters in the protected environment variable
+`LUCENT_PREFERENCE_OWNER_TOKEN`. Authenticate the owner outside the model and pass the
+matching credential in `X-Preference-Owner`. Never place credentials in task text.
+POST to `/api/v1/plugins/lucent-preferences/owner` with `{"action":"read"}` or
+`{"action":"retry"}`. A write takes `action` equal to `apply`, the current `expected`
+head (initially null), and `taskId` of a completed, direct, matching user task.
+Only the original prompt is read. The result or assistant text cannot authorize changes.
+
+| Original task | Owner intent |
+| --- | --- |
+| `decision save room = den` | Save or correct a private choice |
+| `decision temporary room = den` | Override locally while keeping a saved default |
+| `decision local room = den` | Retire a saved choice without saving the replacement |
+| `decision withdraw room` | Withhold the old choice |
+| `decision erase room` | Withdraw and soft-delete the remote field history |
+| `decision restart room = den` | Fresh consent after authoritative remote deletion or expiry |
+
+A pending or unverifiable operation returns 409. Recheck the store and permissions and
+retry the journaled operation. Startup attempts recovery only while the binding is authorized.
+An unavailable store cannot produce a confirmed success. The host keeps its own task
+transcript under its retention policy. To roll back, remove the optional binding and
+restart the profile, preserving its journal, source tasks and the matching pinned code.
+Restore that binding before retrying pending work. Do not downgrade a writer over outstanding
+work. The management adapter never changes the caller's reply.
+
+A host can install the staged modules by importing `managedPreferences` from
+`./managed.mjs` in a private Ardent plugin factory and returning its result.
+The factory supplies the authenticated SDK client and the access callback.
+See `scripts/check-preference-host.mjs` for an executable disposable profile.
+The profile must keep its own source-retention, secret-management and per-session
+revocation policy. Do not register the test harness as a live plugin.

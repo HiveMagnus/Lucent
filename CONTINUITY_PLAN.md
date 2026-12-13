@@ -15,7 +15,7 @@ The goal is to preserve a speaker's actual decision while keeping a mention, a t
 1. Extend the append-only preference journal using existing events. Keep older readers and confirmed projection requests compatible.
 2. Expose scoped evidence selection and private status markers. Validate each component independently, then run the integrated restart and recovery scenario on disposable databases.
 3. Compare decision quality and cost on the existing historical challenge and new uncertainty examples. Keep the initial score and any exploratory replays separate.
-4. Review failures, controls and remaining deployment risks before any activation. No installation, public release or operating profile change is part of this phase.
+4. Review failures, controls and remaining deployment risks before any activation. This original study did not activate durable projection. The libraries and optional session adapters subsequently shipped.
 
 ## Operating boundary
 
