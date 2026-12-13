@@ -298,7 +298,7 @@ actually confirmed a choice. Never apply model output directly as a trusted even
   host `canPersist` decision. Invoke `publish` with a trusted value resolver, a matching
   workspace HiveMem client supporting `projectPreference`, and the expected agent ID.
   Retry an outstanding claim with the same evidence after a lost response. Only a verified
-  acknowledgement advances the projection. A local edit does not erase prior projections.
+  acknowledgement advances the projection. An unsaved replacement queues a value-free retirement. Only an explicit temporary override preserves the saved default.
   The host must propagate withdrawals to HiveMem and suppress access immediately on
   permission changes. Memory cannot authorize an action.
 
@@ -361,3 +361,9 @@ decision until the host supplies an authenticated owner approval and a new
 source. Dismissal never silently restores a disputed choice. An intervening
 change or revoked source prevents approval. Never accept an actor ID or an
 approval command supplied by a model.
+
+For durable operation, consult the [private decision lifecycle](PREFERENCE_LIFECYCLE.md)
+and [Ardent owner binding](integrations/continuity/README.md). Research plans and harnesses
+are kept in the source tree. GitHub's latest release badge may refer to an older artifact.
+Check the exact npm version and its integrity, the matching source tag and the reviewed
+extension list before installing. The library and the optional adapter have separate tags.

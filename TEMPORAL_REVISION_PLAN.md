@@ -1,6 +1,6 @@
 # Temporal preference revision across Lucent, Emberfold and HiveMem
 
-**Status** · Host-callable libraries implemented in the three local checkouts. Qwen4-only research and synthetic durable integration checks completed. No operating hooks, release or deployment enabled.
+**Status** · Host-callable libraries implemented in the three local checkouts. Qwen4-only research and synthetic durable integration checks completed. The libraries shipped subsequently. Durable host integration remains opt-in and is validated separately.
 
 ## Delivered interfaces
 

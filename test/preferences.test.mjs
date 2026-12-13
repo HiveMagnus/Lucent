@@ -179,3 +179,139 @@ test('publication checks workspace and consent before exposure and off mode bloc
   j.setMode('off');
   assert.throws(() => l.read('room'), /disabled/);
 });
+
+test('suppression fences an unacknowledged save, even when its response arrives late', async (t) => {
+  const { ledger: l, j } = open(t);
+  j.setMode('observe');
+  const [a] = l.apply(batch(1, item(1, null, 'choose', { persist: true })));
+  l.claim('room');
+  const [b] = l.apply(batch(2, item(2, a, 'withdraw')));
+  assert.throws(() => l.acknowledge('room', a, 'late'), /Invalid/);
+  assert.equal(l.pending('room').status, 'withdrawn');
+  await assert.rejects(
+    l.publish('room', () => assert.fail(), { workspaceId: 'a', projectPreference: () => assert.fail() }, 'test'),
+    /reconciliation/i,
+  );
+  await l.publish(
+    'room',
+    () => assert.fail(),
+    {
+      workspaceId: 'a',
+      projectPreference: () => assert.fail(),
+      reconcilePreference: async (req) => {
+        assert.equal(req.pending, a);
+        assert.equal(req.revision, b);
+        assert.equal(req.supersedes, null);
+        assert.ok(!('content' in req));
+        return { id: 'marker' };
+      },
+    },
+    'test',
+  );
+  assert.equal(l.pending('room'), null);
+});
+test('local edits default to suppression, only deliberate overrides preserve a saved default', (t) => {
+  const { ledger: l, j } = open(t);
+  j.setMode('observe');
+  const [a] = l.apply(batch(1, item(1, null, 'choose', { persist: true })));
+  l.claim('room');
+  l.acknowledge('room', a, 'original');
+  const [b] = l.apply(batch(2, item(2, a, 'choose', { override: true })));
+  assert.equal(l.pending('room'), null);
+  assert.throws(() => l.apply(batch(3, item(3, b, 'choose', { override: true, persist: true }))));
+  l.apply(batch(3, item(3, b)));
+  assert.equal(l.pending('room').status, 'withdrawn');
+  assert.equal(l.projection('room'), null);
+});
+test('restart is an explicit new choice with consent and a known predecessor', (t) => {
+  const { ledger: l, j } = open(t);
+  j.setMode('observe');
+  assert.throws(() => l.apply(batch(1, item(1, null, 'choose', { persist: true, restart: true }))));
+  const [a] = l.apply(batch(1, item(1, null, 'choose', { persist: true })));
+  l.claim('room');
+  l.acknowledge('room', a, 'original');
+  assert.throws(() => l.apply(batch(2, item(2, a, 'choose', { restart: true }))));
+  l.apply(batch(2, item(2, a, 'choose', { persist: true, restart: true })));
+  assert.equal(l.pending('room').status, 'withdrawn');
+});
+test('denied persistence keeps reconciliation pending and the original agent is bound', async (t) => {
+  let allowed = true;
+  const { ledger: l, j } = open(t, ':memory:', { allows: () => true, canPersist: () => allowed });
+  j.setMode('observe');
+  const [a] = l.apply(batch(1, item(1, null, 'choose', { persist: true })));
+  const client = {
+    workspaceId: 'a',
+    projectPreference: async () => ({ id: 'saved' }),
+    reconcilePreference: async () => ({ id: 'gone' }),
+  };
+  await l.publish('room', () => 'value', client, 'agent');
+  l.apply(batch(2, item(2, a, 'withdraw')));
+  allowed = false;
+  await assert.rejects(
+    l.publish('room', () => assert.fail(), client, 'agent'),
+    /authorization/,
+  );
+  assert.equal(l.read('room').status, 'withdrawn');
+  allowed = true;
+  await assert.rejects(l.reconcile('room', client, 'other'), /agent mismatch/);
+  assert.equal(l.pending('room').status, 'withdrawn');
+  assert.equal(await l.reconcile('room', client, 'agent'), 'gone');
+});
+
+test('reconciliation checks the withdrawn source even after a subsequent choice', async (t) => {
+  let revoke = false;
+  const { ledger: l, j } = open(t, ':memory:', {
+    allows: (_, __, r) => !revoke || r.message_id !== 'm2',
+    canPersist: () => true,
+  });
+  j.setMode('observe');
+  const [a] = l.apply(batch(1, item(1, null, 'choose', { persist: true })));
+  l.claim('room');
+  const [w] = l.apply(batch(2, item(2, a, 'withdraw')));
+  l.apply(batch(3, item(3, w, 'choose', { persist: true })));
+  revoke = true;
+  await assert.rejects(
+    l.reconcile(
+      'room',
+      { workspaceId: 'a', projectPreference: () => assert.fail(), reconcilePreference: () => assert.fail() },
+      'agent',
+    ),
+    /evidence unavailable/,
+  );
+  revoke = false;
+  const client = {
+    workspaceId: 'a',
+    projectPreference: () => assert.fail(),
+    reconcilePreference: async () => {
+      revoke = true;
+      return { id: 'marker' };
+    },
+  };
+  await assert.rejects(l.reconcile('room', client, 'agent'), /evidence unavailable/);
+  revoke = false;
+  assert.equal(l.pending('room').status, 'withdrawn');
+});
+
+test('only a definitive restart refusal restores the previous owner head and permits erasure', async (t) => {
+  const { ledger: l, j } = open(t);
+  j.setMode('advise');
+  const [a] = l.apply(batch(1, item(1, null, 'choose', { persist: true })));
+  l.claim('room');
+  l.acknowledge('room', a, 'saved');
+  const [r] = l.apply(batch(2, item(2, a, 'choose', { persist: true, restart: true })));
+  const error = Object.assign(new Error('refusal'), { statusCode: 409, details: { detail: 'another writer' } });
+  const client = {
+    workspaceId: 'a',
+    reconcilePreference: async () => {
+      throw error;
+    },
+  };
+  await assert.rejects(l.reconcile('room', client, 'agent'), /refusal/);
+  assert.equal(l.read('room').head, r);
+  error.details.detail = 'No verified termination';
+  await assert.rejects(l.reconcile('room', client, 'agent'), /refusal/);
+  assert.equal(l.read('room').head, a);
+  assert.equal(l.pending('room'), null);
+  l.apply(batch(3, item(3, a, 'withdraw', { persist: true, erase: true })));
+  assert.equal(l.pending('room').status, 'withdrawn');
+});
