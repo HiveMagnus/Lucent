@@ -65,7 +65,7 @@ async function stop() {
   await store?.flushPersistence();
   if (db?.open) db.close();
 }
-function submit(operation, field, content, proposal) {
+function submit(operation, field, content, proposal, options = {}) {
   const sequence = history.length + 1;
   const role = operation === 'propose' ? 'assistant' : 'user',
     id = 'm' + sequence;
@@ -76,7 +76,7 @@ function submit(operation, field, content, proposal) {
     sequence,
     effectiveAt: new Date().toISOString(),
     changes: [
-      { field, operation, expected: ledger.read(field).head, source, proposal, persist: operation !== 'propose' },
+      { field, operation, expected: ledger.read(field).head, source, proposal, persist: operation !== 'propose', ...options },
     ],
   })[0];
 }
@@ -202,6 +202,53 @@ try {
     expiresAt: new Date(Date.now() + 500).toISOString(),
   });
   const principal = { agentId: owner, scopes: ['memories:read', 'memories:write'], rawClaims: {} };
+  const admin = { ...principal, scopes: ['admin:all'] };
+  const previous = submit('choose','local','original');
+  const initial = await publish('local');
+  submit('choose','local','never transmit',undefined,{persist:false});
+  const suppressed = await publish('local');
+  assert.ok(suppressed);
+  await assert.rejects(client.getMemory(initial));
+  assert.equal((await client.getMemory(suppressed)).metadata.preference_state_v1,'withdrawn');
+  assert.equal(ledger.projection('local'),null);
+  assert.ok(!JSON.stringify(store.snapshot()).includes('never transmit'));
+  const send = (field,custom)=>ledger.publish(field,value,{workspaceId:'default',...custom},owner);
+  for (const field of ['beforecommit','aftercommit']){
+    submit('choose',field,'blocked');
+    let delayed;
+    await assert.rejects(send(field,{projectPreference:async input=>{
+      delayed=input;
+      if(field==='aftercommit')await client.projectPreference(input);
+      throw Error('offline');
+    }}),/offline/);
+    await stop();await start();
+    submit('withdraw',field,'withdrawn here');
+    let marker;
+    await assert.rejects(send(field,{reconcilePreference:async input=>{
+      marker=await client.reconcilePreference(input);
+      throw Error('lost suppression');
+    }}),/lost suppression/);
+    await stop();await start();
+    assert.equal(await publish(field),marker.id);
+    assert.equal(await publish(field),null);
+    await assert.rejects(client.projectPreference(delayed));
+    assert.equal((await client.getMemory(marker.id)).metadata.preference_state_v1,'withdrawn');
+  }
+  for(const field of ['deleted','expired','purged']){
+    submit('choose',field,'previous');
+    const id=await send(field,{projectPreference:input=>client.projectPreference({...input,...(field==='expired'?{expiresAt:new Date(Date.now()+600).toISOString()}:{})})});
+    if(field==='expired')await new Promise(resolve=>setTimeout(resolve,750));
+    else store.deleteMemory(principal,id);
+    if(field==='purged')store.purgeMemories(admin,{workspace_id:'default',dry_run:false});
+    await stop();await start();
+    await assert.rejects(client.getMemory(id,{includeHistory:true}));
+    submit('choose',field,'new consent',undefined,{restart:true});
+    const fresh=await publish(field);
+    assert.equal((await client.getMemory(fresh)).content,'new consent');
+    await assert.rejects(client.getMemory(id,{includeHistory:true}));
+    assert.equal(await publish(field),null);
+  }
+  console.log('PASS: stale suppression, interrupted saves, withdrawal retries, deletion, expiry and purge recovery');
   store.deleteMemory(principal, winner.id);
   await store.flushPersistence();
   const snapshot = structuredClone(store.snapshot());
