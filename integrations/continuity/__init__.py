@@ -60,7 +60,11 @@ def before_call(user_message="", session_id="", sender_id="", turn_id="", platfo
             reply = json.loads(result.stdout)
             if (not isinstance(reply, dict) or not isinstance(reply.get("events"), list)
                     or len(reply["events"]) > 64 or not isinstance(reply.get("paused"), bool)
-                    or not isinstance(reply.get("result"), dict) or not reply["result"]):
+                    or any(not isinstance(event, dict)
+                           or not isinstance(event.get("id"), str)
+                           or not isinstance(event.get("text"), str) for event in reply["events"])
+                    or not isinstance(reply.get("result"), dict)
+                    or not any(key in reply["result"] for key in ("status", "topics", "matches"))):
                 raise ValueError("Malformed decision worker response")
             _SESSIONS.pop(key, None)
             if len(_SESSIONS) >= 32:

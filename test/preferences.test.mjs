@@ -257,3 +257,37 @@ test('denied persistence keeps reconciliation pending and the original agent is 
   assert.equal(l.pending('room').status, 'withdrawn');
   assert.equal(await l.reconcile('room', client, 'agent'), 'gone');
 });
+
+test('reconciliation checks the withdrawn source even after a subsequent choice', async (t) => {
+  let revoke = false;
+  const { ledger: l, j } = open(t, ':memory:', {
+    allows: (_, __, r) => !revoke || r.message_id !== 'm2',
+    canPersist: () => true,
+  });
+  j.setMode('observe');
+  const [a] = l.apply(batch(1, item(1, null, 'choose', { persist: true })));
+  l.claim('room');
+  const [w] = l.apply(batch(2, item(2, a, 'withdraw')));
+  l.apply(batch(3, item(3, w, 'choose', { persist: true })));
+  revoke = true;
+  await assert.rejects(
+    l.reconcile(
+      'room',
+      { workspaceId: 'a', projectPreference: () => assert.fail(), reconcilePreference: () => assert.fail() },
+      'agent',
+    ),
+    /evidence unavailable/,
+  );
+  revoke = false;
+  const client = {
+    workspaceId: 'a',
+    projectPreference: () => assert.fail(),
+    reconcilePreference: async () => {
+      revoke = true;
+      return { id: 'marker' };
+    },
+  };
+  await assert.rejects(l.reconcile('room', client, 'agent'), /evidence unavailable/);
+  revoke = false;
+  assert.equal(l.pending('room').status, 'withdrawn');
+});

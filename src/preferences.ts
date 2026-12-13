@@ -246,6 +246,7 @@ export class PreferenceLedger {
       supersedes: item.supersedes,
     });
     if (this.host.canPersist?.(this.owner, name) !== true) throw Error('Preference authorization changed');
+    if (this.pending(name)?.revision !== item.revision) throw Error('Projection changed during delivery');
     this.acknowledge(name, item.revision, result.id);
     return result.id;
   }
@@ -255,8 +256,15 @@ export class PreferenceLedger {
     field.parse(name);
     const owner = key.parse(agentId);
     if (client.workspaceId !== this.owner.workspace) throw Error('Preference workspace mismatch');
-    const fence = this.history().fences.get(name);
+    const { entries, fences: outbox } = this.history();
+    const fence = outbox.get(name);
     if (!fence) return null;
+    // Check the authorizing event itself even if another local decision followed it.
+    const intent = entries.find(
+      (e) => e.field === name && (e.revision === fence.revision || digest(['boundary', e.revision]) === fence.revision),
+    );
+    if (!intent) throw Error('Missing reconciliation intent');
+    this.check(intent);
     if (!client.reconcilePreference || this.host.canPersist?.(this.owner, name) !== true)
       throw Error('Preference reconciliation unavailable or denied');
     this.bindAgent(owner);
@@ -273,6 +281,7 @@ export class PreferenceLedger {
     this.journal.db.transaction(() => {
       this.enabled();
       if (this.host.canPersist?.(this.owner, name) !== true) throw Error('Preference authorization changed');
+      this.check(intent);
       const { receipts, fences } = this.history();
       const last = receipts.findLast((r) => r.field === name);
       if (last?.revision === revision && last.memory === ack.memory) return;
@@ -407,11 +416,9 @@ export class PreferenceLedger {
   projection(name: string) {
     const view = this.read(name);
     if (!view.decision || this.host.canPersist?.(this.owner, name) !== true) return null;
-    const receipt = this.history().receipts.findLast((r) => r.field === name);
-    if (
-      !this.history().entries.some((e) => e.revision === view.decision && e.persist) ||
-      receipt?.revision !== view.decision
-    )
+    const { entries, receipts } = this.history();
+    const receipt = receipts.findLast((r) => r.field === name);
+    if (!entries.some((e) => e.revision === view.decision && e.persist) || receipt?.revision !== view.decision)
       return null;
     return {
       id: receipt.memory,

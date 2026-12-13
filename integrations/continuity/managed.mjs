@@ -38,7 +38,16 @@ export function managedPreferences(settings, client, authorized) {
     if (ctx.config.profile !== spec.profile || !ctx.runtimeAvailable) throw Error('Wrong profile');
     const store = ctx.runtime.store;
     journal ??= new Journal(store.db);
-    const enabled = () => journal.state().mode === 'advise' && authorized({ ...spec }) === true;
+    const enabled = () => {
+      const secret = ctx.env.LUCENT_PREFERENCE_OWNER_TOKEN;
+      return Boolean(
+        secret &&
+        secret.length >= 32 &&
+        secret !== ctx.env[ctx.config.api.token_env] &&
+        journal.state().mode === 'advise' &&
+        authorized({ ...spec }) === true,
+      );
+    };
     if (!enabled()) return null;
     function source(taskId) {
       const t = store.get(taskId);
