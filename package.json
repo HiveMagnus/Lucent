@@ -31,13 +31,10 @@
   },
   "files": [
     "dist",
+    "!dist/{abstention,blind,disagreement,judgment,meaning,relations,replication,review,triage}.{js,d.ts}",
     "LICENSE",
+    "PREFERENCE_LIFECYCLE.md",
     "README.md",
-    "ACCEPTANCE.md",
-    "ADAPTIVE_PLAN.md",
-    "TEMPORAL_REVISION_PLAN.md",
-    "CONTINUITY_PLAN.md",
-    "BLIND_STUDIES.md",
     "CHANGELOG.md"
   ],
   "engines": {
