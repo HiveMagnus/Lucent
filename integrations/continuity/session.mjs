@@ -151,10 +151,10 @@ export function handle(input) {
     const state = tracker.read('owner', field);
     const result = {
       field,
-      definition,
-      status: state.status,
+      ...(action === 'define' ? { definition } : {}),
+      status: state.reviewRequired ? 'unresolved review' : state.status,
       reviewRequired: state.reviewRequired,
-      value: state.value,
+      value: state.reviewRequired ? null : state.value,
     };
     if (action === 'search')
       return basic(next, false, {
@@ -163,9 +163,9 @@ export function handle(input) {
           .search('owner', field, value, 4096)
           .map((s) => ({ reference: s.message_id.slice(0, 10), text: s.text, current: s.current })),
       });
-    if (action === 'review' || state.reviewRequired) result.pending = reviews.list('owner');
+    if (action === 'review') result.pending = reviews.list('owner');
     if (action === 'use') result.request = value;
-    if ((action === 'history' || state.reviewRequired) && state.decision && state.status !== 'withdrawn') {
+    if (action === 'history' && state.decision && state.status !== 'withdrawn') {
       const checked = state.reviewRequired
         ? tracker.recover('owner', field, state.decision, 4096)
         : tracker.history('owner', field, state.decision, 4096);
@@ -191,7 +191,14 @@ export function selfTest() {
     'decision forget room',
   ].entries()) {
     state = handle({ events: state.events, paused: state.paused, turn: { id: sha256(String(i)), text } });
-    if (i === 3 && (!state.result.reviewRequired || state.result.evidence.length !== 2 || state.result.value !== null))
+    if (
+      i === 3 &&
+      (!state.result.reviewRequired ||
+        state.result.status !== 'unresolved review' ||
+        state.result.evidence ||
+        state.result.pending ||
+        state.result.value !== null)
+    )
       throw Error('Review failed');
     if (i === 4 && state.result.value !== 'den') throw Error('Undo failed');
   }

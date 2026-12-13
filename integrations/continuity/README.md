@@ -57,3 +57,7 @@ Inspect `decision review room` and explicitly send `decision approve room = ID`
 or `decision dismiss room = ID` with the returned identifier. Approval appends
 a new owner revision. Dismissal leaves a disputed value withheld. A fresh
 decision supersedes the draft. This is a session cache with no cross-chat search.
+
+Adapter 0.2.1 marks a conflict as `unresolved review` and keeps both alternatives
+out of ordinary replies. Inspect `decision history room` for the two citations
+before requesting an approval identifier with `decision review room`.
