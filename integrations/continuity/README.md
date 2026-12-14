@@ -91,8 +91,30 @@ Only the original prompt is read. The result or assistant text cannot authorize 
 | `decision erase room` | Withdraw and soft-delete the remote field history |
 | `decision restart room = den` | Fresh consent after authoritative remote deletion or expiry |
 
-A pending or unverifiable operation returns 409. Recheck the store and permissions and
-retry the journaled operation. Startup attempts recovery only while the binding is authorized.
+A request that does not return a verified result carries a fixed `reason`, and the
+profile log gets one line with the same word. Neither contains a value or a prompt.
+
+| Status | `reason` | Meaning | Next step |
+| --- | --- | --- | --- |
+| 403 | `mode` | Lucent is not in advise mode | Set the mode |
+| 403 | `authorization` | The authorization callback denied the binding | Restore access or consent |
+| 422 | `source_unavailable` | `taskId` is not a completed direct task of the owner in the bound session | Send the right task |
+| 422 | `source_invalid` | The task's prompt is not one of the commands above for the bound field | Send a valid command |
+| 409 | `stale_head` | `expected` is not the current head | Read, then apply with the returned head |
+| 409 | `change_refused` | The ledger does not allow this command in the current state | Read the state and choose another command |
+| 409 | `delivery_pending` | The change is journaled and the store has not confirmed it | Check the store, then `retry` |
+| 409 | `restart_refused` | The store did not verify that the old record ended. The previous choice stands | Continue from the returned head |
+| 409 | `projection_unverified` | The store did not confirm the saved choice: it is unreachable, or the record was deleted or expired | Check the store. If the record is gone, send a `decision restart` task |
+| 409 | `stale_response` | The field changed during the request | Read again |
+| 409 | `unverified` | Anything else. Logged at error level | Read the profile log |
+
+A missing or wrong owner credential returns 403 `denied` with no reason and no log line.
+A 409 or 422 also returns `verified: false` with the local `head` and `pending` flag while
+access holds. A temporary override is refused with `change_refused` until the saved choice
+it preserves is delivered. The log line adds the stage, the error class, a store status code
+where there is one, and the ledger's own fixed wording for a local refusal. Text returned by
+the store is never logged. Startup attempts recovery only while the binding is authorized,
+and logs a recovery it had to defer.
 An unavailable store cannot produce a confirmed success. The host keeps its own task
 transcript under its retention policy. To roll back, remove the optional binding and
 restart the profile, preserving its journal, source tasks and the matching pinned code.

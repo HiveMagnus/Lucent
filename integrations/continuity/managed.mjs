@@ -26,6 +26,42 @@ const body = z.discriminatedUnion('action', [
     .strict(),
 ]);
 
+// Why an owner request did not return a verified result. Each reason is one fixed word with its HTTP
+// status and wording. A response or log line never carries a value, a prompt or text from the store.
+const refusals = {
+  owner_credential: [403, 'disabled or denied'],
+  mode: [403, 'disabled or denied'],
+  authorization: [403, 'disabled or denied'],
+  source_unavailable: [422, 'source task unavailable'],
+  source_invalid: [422, 'source task is not a decision command for this field'],
+  stale_head: [409, 'expected head is not current'],
+  change_refused: [409, 'change not allowed in the current state'],
+  delivery_pending: [409, 'recorded locally, not confirmed by the store'],
+  restart_refused: [409, 'store did not verify termination, previous choice kept'],
+  projection_unverified: [409, 'store did not confirm the saved choice'],
+  stale_response: [409, 'changed during the request'],
+  unverified: [409, 'unverified'],
+};
+class Refusal extends Error {
+  constructor(reason, stage, cause) {
+    super(reason, { cause });
+    this.reason = reason;
+    this.stage = stage;
+  }
+}
+// Local stages throw fixed literals, which are safe to log. Store errors are reduced to a class and a status.
+function describe(error) {
+  const cause = error instanceof Refusal ? error.cause : error;
+  const local = error instanceof Refusal && ['source', 'record', 'read'].includes(error.stage);
+  return {
+    reason: error instanceof Refusal ? error.reason : 'unverified',
+    ...(error instanceof Refusal ? { stage: error.stage } : {}),
+    ...(cause instanceof Error ? { cause: cause.name } : {}),
+    ...(local && cause?.constructor === Error ? { detail: cause.message.slice(0, 120) } : {}),
+    ...(Number.isInteger(cause?.statusCode) ? { upstream_status: cause.statusCode } : {}),
+  };
+}
+
 export function managedPreferences(settings, client, authorized) {
   const spec = binding.parse(settings);
   if (client.workspaceId !== spec.workspace || typeof authorized !== 'function')
@@ -34,21 +70,31 @@ export function managedPreferences(settings, client, authorized) {
   const scope = { ...context, user: spec.owner };
   const name = spec.field;
   let journal;
+  function report(ctx, message, error, extra = {}) {
+    const fields = { plugin: 'lucent-preferences', field: name, ...extra, ...describe(error) };
+    try {
+      ctx.runtime.logger?.[fields.reason === 'unverified' ? 'error' : 'warn']?.(message, fields);
+    } catch {
+      /* logging never changes the response */
+    }
+  }
   function host(ctx) {
     if (ctx.config.profile !== spec.profile || !ctx.runtimeAvailable) throw Error('Wrong profile');
     const store = ctx.runtime.store;
     journal ??= new Journal(store.db);
-    const enabled = () => {
+    const denial = () => {
       const secret = ctx.env.LUCENT_PREFERENCE_OWNER_TOKEN;
-      return Boolean(
-        secret &&
-        secret.length >= 32 &&
-        secret !== ctx.env[ctx.config.api.token_env] &&
-        journal.state().mode === 'advise' &&
-        authorized({ ...spec }) === true,
-      );
+      if (!secret || secret.length < 32 || secret === ctx.env[ctx.config.api.token_env]) return 'owner_credential';
+      if (journal.state().mode !== 'advise') return 'mode';
+      return authorized({ ...spec }) === true ? null : 'authorization';
     };
-    if (!enabled()) return null;
+    const enabled = () => denial() === null;
+    const ensure = (stage) => {
+      const denied = denial();
+      if (denied) throw new Refusal(denied, stage);
+    };
+    const denied = denial();
+    if (denied) return { denied };
     function source(taskId) {
       const t = store.get(taskId);
       if (
@@ -82,53 +128,96 @@ export function managedPreferences(settings, client, authorized) {
       adapter,
     );
     const ledger = new PreferenceLedger(journal, scope, adapter);
+    const refusedRestart = () => journal.lastEvent(ledger.namespace, 'preference_restart_refused_v1')?.seq;
     async function drain() {
-      if (!enabled()) throw Error('Authorization denied');
-      for (let i = 0; i < 2 && ledger.pending(name); i++) await tracker.publish(spec.owner, name, client, spec.agent);
-      if (!enabled() || ledger.pending(name)) throw Error('Delivery pending');
+      ensure('deliver');
+      const before = refusedRestart();
+      try {
+        for (let i = 0; i < 2 && ledger.pending(name); i++)
+          await tracker.publish(spec.owner, name, client, spec.agent);
+      } catch (cause) {
+        ensure('deliver');
+        // The ledger journals a terminal refusal only when the store answers that nothing was terminated.
+        throw new Refusal(refusedRestart() === before ? 'delivery_pending' : 'restart_refused', 'deliver', cause);
+      }
+      ensure('deliver');
+      if (ledger.pending(name)) throw new Refusal('delivery_pending', 'deliver');
     }
     async function execute(input) {
+      let stage = 'source';
+      try {
+        return await attempt(input, (next) => (stage = next));
+      } catch (error) {
+        if (error instanceof Refusal) throw error;
+        // Access withdrawn part-way fails closed inside the ledger. Report it as the denial it is.
+        throw new Refusal(denial() ?? 'unverified', stage, error);
+      }
+    }
+    async function attempt(input, at) {
       if (input.action === 'apply') {
-        const t = source(input.taskId);
+        let t;
+        try {
+          t = source(input.taskId);
+        } catch (cause) {
+          throw new Refusal('source_unavailable', 'source', cause);
+        }
         const parts =
           /^decision (save|restart|local|temporary|withdraw|erase) ([a-z][a-z0-9_]{0,63})(?: = ([^\r\n]{1,240}))?$/.exec(
             t.prompt,
           );
-        if (!parts || parts[2] !== name) throw Error('Invalid source');
+        if (!parts || parts[2] !== name) throw new Refusal('source_invalid', 'source');
         const verb = parts[1],
           withdraw = verb === 'withdraw' || verb === 'erase';
-        if (withdraw === Boolean(parts[3]) || parts[3]?.trim() === '') throw Error('Invalid operation');
+        if (withdraw === Boolean(parts[3]) || parts[3]?.trim() === '') throw new Refusal('source_invalid', 'source');
         const end = withdraw ? t.prompt.length : t.prompt.trimEnd().length;
         const start = withdraw ? 0 : end - parts[3].trim().length;
+        at('record');
         const last = journal.lastEvent(ledger.namespace, 'preference_event_v1');
         const seq = last ? z.object({ sequence: z.int().positive() }).parse(last.data).sequence : 0;
-        tracker.record({ id: spec.owner, role: 'user' }, spec.owner, {
-          event: t.id,
-          sequence: seq + 1,
-          effectiveAt: new Date(t.created_ms).toISOString(),
-          changes: [
-            {
-              field: name,
-              operation: withdraw ? 'withdraw' : 'choose',
-              expected: input.expected,
-              persist: !['temporary', 'local'].includes(verb),
-              ...(verb === 'temporary' ? { override: true } : {}),
-              ...(verb === 'restart' ? { restart: true } : {}),
-              ...(verb === 'erase' ? { erase: true } : {}),
-              source: { message_id: t.id, role: 'user', source_sha256: sha256(t.prompt), start, end },
-            },
-          ],
-        });
+        try {
+          tracker.record({ id: spec.owner, role: 'user' }, spec.owner, {
+            event: t.id,
+            sequence: seq + 1,
+            effectiveAt: new Date(t.created_ms).toISOString(),
+            changes: [
+              {
+                field: name,
+                operation: withdraw ? 'withdraw' : 'choose',
+                expected: input.expected,
+                persist: !['temporary', 'local'].includes(verb),
+                ...(verb === 'temporary' ? { override: true } : {}),
+                ...(verb === 'restart' ? { restart: true } : {}),
+                ...(verb === 'erase' ? { erase: true } : {}),
+                source: { message_id: t.id, role: 'user', source_sha256: sha256(t.prompt), start, end },
+              },
+            ],
+          });
+        } catch (cause) {
+          ensure('record');
+          // Nothing was journaled. A moved head needs a fresh read; any other refusal needs a different command.
+          const stale = ledger.read(name).head !== input.expected;
+          throw new Refusal(stale ? 'stale_head' : 'change_refused', 'record', cause);
+        }
       }
       if (input.action !== 'read') await drain();
-      if (ledger.pending(name)) throw Error('Delivery pending');
+      at('read');
+      ensure('read');
+      if (ledger.pending(name)) throw new Refusal('delivery_pending', 'read');
       const view = tracker.read(spec.owner, name);
       const ref = ledger.projection(name);
+      at('verify');
       if (ref && view.status === 'confirmed') {
-        const remote = await client.readPreference({ ...ref, owner: spec.agent });
-        if (remote.state !== 'confirmed' || remote.value !== view.value?.trim()) throw Error('Projection unavailable');
+        let remote;
+        try {
+          remote = await client.readPreference({ ...ref, owner: spec.agent });
+        } catch (cause) {
+          throw new Refusal('projection_unverified', 'verify', cause);
+        }
+        if (remote.state !== 'confirmed' || remote.value !== view.value?.trim())
+          throw new Refusal('projection_unverified', 'verify');
       }
-      if (!enabled() || ledger.read(name).head !== view.head) throw Error('Stale response');
+      ensure('verify');
+      if (ledger.read(name).head !== view.head) throw new Refusal('stale_response', 'verify');
       return {
         status: view.status,
         head: view.head,
@@ -152,7 +241,8 @@ export function managedPreferences(settings, client, authorized) {
       if (!ctx.runtimeAvailable) return;
       const instance = host(ctx);
       // A remote outage must not prevent gateway startup. Pending work remains durable.
-      if (instance) await instance.drain().catch(() => {});
+      if (!instance.denied)
+        await instance.drain().catch((error) => report(ctx, 'Owner preference recovery deferred at startup', error));
     },
     routes(app, ctx) {
       app.post('/owner', async (c) => {
@@ -171,16 +261,22 @@ export function managedPreferences(settings, client, authorized) {
         let instance;
         try {
           instance = host(ctx);
-          if (!instance) return c.json({ error: 'disabled or denied' }, 403);
+          if (instance.denied) throw new Refusal(instance.denied, 'access');
           return c.json(await instance.execute(parsed.data));
-        } catch {
+        } catch (error) {
+          const reason = error instanceof Refusal ? error.reason : 'unverified';
+          const [status, text] = refusals[reason];
+          const request = { action: parsed.data.action, http_status: status };
+          if (parsed.data.action === 'apply') request.task_id = parsed.data.taskId;
+          report(ctx, 'Owner preference request refused', error, request);
+          if (status === 403) return c.json({ error: text, reason }, 403);
           let recovery = {};
           try {
-            recovery = instance?.recovery() ?? {};
+            recovery = instance?.recovery?.() ?? {};
           } catch {
             /* no disclosure without access */
           }
-          return c.json({ error: 'unverified or pending', verified: false, ...recovery }, 409);
+          return c.json({ error: text, reason, verified: false, ...recovery }, status);
         }
       });
     },
