@@ -77,6 +77,11 @@ The route requires Lucent advise mode, the Ardent management bearer and a separa
 owner credential of at least 32 characters in the protected environment variable
 `LUCENT_PREFERENCE_OWNER_TOKEN`. Authenticate the owner outside the model and pass the
 matching credential in `X-Preference-Owner`. Never place credentials in task text.
+Adapter 0.3.0 adds an explicit `{"action":"saved"}` lookup on the same owner endpoint.
+It skips temporary overrides, checks the acknowledged source against the store and
+returns no saved value after withdrawal or an unsaved replacement. Pending delivery
+requires recovery first. See [the disposable walkthrough](../../JUST_THIS_ONCE.md).
+
 POST to `/api/v1/plugins/lucent-preferences/owner` with `{"action":"read"}` or
 `{"action":"retry"}`. A write takes `action` equal to `apply`, the current `expected`
 head (initially null), and `taskId` of a completed, direct, matching user task.

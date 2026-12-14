@@ -1,5 +1,7 @@
 # Candidate acceptance coverage
 
+The [saved-choice walkthrough](JUST_THIS_ONCE.md) uses scripted owner actions and disposable Ardent sessions with HiveMem. It exercises the authenticated route, interruption and restart. It does not measure natural language recognition or production behavior.
+
 ## Codex Memory 0.1.0-rc.1
 
 The offline checks in `integrations/codex-memory/check.py` exercise isolated installation, scoped public lookup, repeated delivery, interruption, compaction and removal. Two disposable Codex threads using the installed treatment commands returned the expected versions in eight replies. The second check also matched six pinned links. This small smoke test provides no estimate of everyday savings or accuracy.
