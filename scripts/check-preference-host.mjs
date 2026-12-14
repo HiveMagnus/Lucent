@@ -68,10 +68,12 @@ export async function checkHost(dir, client, agent, adapter) {
     });
     const text = await r.text();
     assert.equal(r.status, status, text.slice(0, 180));
-    return status === 200 || status === 409 ? JSON.parse(text) : undefined;
+    return [200, 403, 409, 422].includes(status) && text.startsWith('{') ? JSON.parse(text) : undefined;
   }
   const read = { action: 'read' };
   const apply = (taskId, expected, status = 200) => call({ action: 'apply', taskId, expected }, status);
+  // A refusal names its reason. The same word is all a caller needs to choose the next step.
+  const reason = async (result, expected) => assert.equal((await result).reason, expected);
   await boot();
   try {
     await call(read, 401, 'wrong');
@@ -79,18 +81,19 @@ export async function checkHost(dir, client, agent, adapter) {
     const first = event('save room =   den  ');
     for (const mode of ['off', 'observe']) {
       journal.setMode(mode);
-      await apply(first, null, 403);
+      await reason(apply(first, null, 403), 'mode');
       assert.equal(saves.length, 0);
     }
     journal.setMode('advise');
     const other = runtime.store.session('bob', 'direct', 'subject');
-    await apply(event('save room = balcony', 'bob', other.id), null, 409);
+    await reason(apply(event('save room = balcony', 'bob', other.id), null, 422), 'source_unavailable');
+    await reason(apply(event('save hall = den'), null, 422), 'source_invalid');
     await call({ ...read, owner: 'bob' }, 400);
     const a = await apply(first, null);
     assert.equal(a.value, 'den');
     assert.equal(a.reference, first);
     assert.equal((await client.getMemory(saves[0])).content, 'den');
-    await apply(first, null, 409);
+    await reason(apply(first, null, 409), 'stale_head');
     const override = await apply(event('temporary room = patio'), a.head);
     assert.equal(override.value, 'patio');
     assert.equal((await client.getMemory(saves[0])).content, 'den');
@@ -98,9 +101,11 @@ export async function checkHost(dir, client, agent, adapter) {
     assert.equal(local.value, 'studio');
     await assert.rejects(client.getMemory(saves[0]));
     offline = true;
-    await apply(event('save room = kitchen'), local.head, 409);
+    await reason(apply(event('save room = kitchen'), local.head, 409), 'delivery_pending');
     const blocked = await call(read, 409);
+    assert.equal(blocked.reason, 'delivery_pending');
     assert.ok(blocked.pending && blocked.head && !('value' in blocked));
+    await reason(apply(event('temporary room = attic'), blocked.head, 409), 'change_refused');
     runtime.close();
     await boot(false);
     await call(read, 404);
@@ -111,9 +116,10 @@ export async function checkHost(dir, client, agent, adapter) {
     assert.equal(b.value, 'kitchen');
     assert.equal(saves[1], saves[2]);
     enabled = false;
-    await call(read, 403);
+    await reason(call(read, 403), 'authorization');
     enabled = true;
     const refused = await apply(event('restart room = attic'), b.head, 409);
+    assert.equal(refused.reason, 'restart_refused');
     assert.equal(refused.pending, false);
     assert.equal(refused.head, b.head);
     assert.equal((await call(read)).value, 'kitchen');

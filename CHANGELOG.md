@@ -5,6 +5,7 @@
 - Refuse a temporary override while the saved choice it preserves is still undelivered. Previously that choice never reached the store and nothing stayed pending.
 - Build the journal's event and state row schemas once. Replaying a preference journal no longer compiles a schema per row.
 - Add a seeded test of owner decisions through lost requests, lost replies and restarts against a synthetic store model.
+- Name each refusal of the optional Ardent owner route with a `reason`, and log it without the value. A source task that cannot be used now returns 422 and access withdrawn during a request returns 403. Previously every failure was the same unlogged 409, and a failed startup recovery was silent.
 
 ## 0.5.0 - 2026-12-13
 
