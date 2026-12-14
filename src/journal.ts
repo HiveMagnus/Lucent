@@ -42,6 +42,10 @@ export class ConflictError extends Error {}
 export const reviewStatusSchema = z.enum(['pending', 'approved', 'rejected', 'superseded']);
 export type ReviewStatus = z.infer<typeof reviewStatusSchema>;
 
+// Built once: these three rows are parsed on every event replay and mode check.
+const eventRow = z.object({ seq: z.number(), kind: z.string(), payload: z.string(), created: z.number() });
+const lastEventRow = z.object({ seq: z.number(), payload: z.string(), created: z.number() });
+const stateRow = z.object({ mode: modeSchema, active: z.string().nullable(), generation: z.number().int() });
 const beliefRow = z.object({ body: z.string() });
 const strategyRow = z.object({
   revision: z.string(),
@@ -218,7 +222,7 @@ export class Journal {
       .prepare('SELECT seq,kind,payload,created FROM lucent_events_v1 WHERE run=? AND seq>? ORDER BY seq LIMIT ?')
       .all(run, after, Math.min(500, limit))
       .map((raw) => {
-        const r = z.object({ seq: z.number(), kind: z.string(), payload: z.string(), created: z.number() }).parse(raw);
+        const r = eventRow.parse(raw);
         return { seq: r.seq, kind: r.kind, created: r.created, data: JSON.parse(r.payload) as unknown };
       });
   }
@@ -228,13 +232,11 @@ export class Journal {
       .prepare('SELECT seq,payload,created FROM lucent_events_v1 WHERE run=? AND kind=? ORDER BY seq DESC LIMIT 1')
       .get(run, kind);
     if (!raw) return null;
-    const r = z.object({ seq: z.number(), payload: z.string(), created: z.number() }).parse(raw);
+    const r = lastEventRow.parse(raw);
     return { seq: r.seq, created: r.created, data: JSON.parse(r.payload) as unknown };
   }
   state() {
-    return z
-      .object({ mode: modeSchema, active: z.string().nullable(), generation: z.number().int() })
-      .parse(this.db.prepare('SELECT mode,active,generation FROM lucent_state_v1 WHERE id=1').get());
+    return stateRow.parse(this.db.prepare('SELECT mode,active,generation FROM lucent_state_v1 WHERE id=1').get());
   }
   setMode(mode: Mode) {
     this.db.transaction(() => {

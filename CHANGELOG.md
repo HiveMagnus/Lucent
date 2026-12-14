@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Build the journal's event and state row schemas once. Replaying a preference journal no longer compiles a schema per row.
+
 ## 0.5.0 - 2026-12-13
 
 - Track field ownership, review drift, and inspect cited decision history with explicit confirmation.
