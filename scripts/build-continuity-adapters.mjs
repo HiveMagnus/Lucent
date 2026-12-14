@@ -33,5 +33,5 @@ copyFileSync('LICENSE', join(dir, 'LICENSE'));
 copyFileSync(join(ember, 'LICENSE'), join(dir, 'emberfold/LICENSE'));
 writeFileSync(
   join(dir, 'package.json'),
-  JSON.stringify({ type: 'module', private: true, name: 'lucent-continuity', version: '0.2.1' }),
+  JSON.stringify({ type: 'module', private: true, name: 'lucent-continuity', version: '0.3.0' }),
 );

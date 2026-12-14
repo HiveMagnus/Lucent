@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.6.0 - 2026-12-14
+
+- Add an explicit saved-choice lookup and an authenticated Ardent walkthrough for temporary overrides, withdrawal and interrupted delivery. Continuity adapter 0.3.0 exposes the optional owner action.
+
 - Add the standalone Lucent Codex Memory 0.1.0-rc.1 preview for Linux. It ships as a separate source archive and leaves the npm package version unchanged.
 
 - Refuse a temporary override while the saved choice it preserves is still undelivered. Previously that choice never reached the store and nothing stayed pending.

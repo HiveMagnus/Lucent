@@ -1,12 +1,14 @@
 # Lucent
 
+[Just this once](JUST_THIS_ONCE.md) shows how an authenticated owner can read a saved choice across conversations while keeping a temporary override local.
+
 **Codex users.** See the [Lucent Codex Memory Linux preview](integrations/codex-memory/README.md) for the separate, opt-in public snapshot trial.
 
 Lucent helps Ardent operators study how an agent selects evidence and calibrates its predictions.
 
 ```console
 $ npm list --depth=0
-└── @hivemagnus/lucent@0.5.0
+└── @hivemagnus/lucent@0.6.0
 ```
 
 **Try it on its own.** Install the package with `npm install @hivemagnus/lucent`. To run a study, [load the extension in a compatible Ardent profile](#local-installation).

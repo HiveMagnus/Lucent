@@ -13,6 +13,7 @@ const binding = z
   .strict();
 const body = z.discriminatedUnion('action', [
   z.object({ action: z.literal('read') }).strict(),
+  z.object({ action: z.literal('saved') }).strict(),
   z.object({ action: z.literal('retry') }).strict(),
   z
     .object({
@@ -199,10 +200,28 @@ export function managedPreferences(settings, client, authorized) {
           throw new Refusal(stale ? 'stale_head' : 'change_refused', 'record', cause);
         }
       }
-      if (input.action !== 'read') await drain();
+      if (input.action !== 'read' && input.action !== 'saved') await drain();
       at('read');
       ensure('read');
       if (ledger.pending(name)) throw new Refusal('delivery_pending', 'read');
+      if (input.action === 'saved') {
+        const head = ledger.read(name).head;
+        const saved = ledger.savedChoice(name);
+        if (!saved) return { head, status: 'unset', value: null };
+        const value = adapter.resolve(saved.evidence).trim();
+        let remote;
+        try {
+          remote = await client.readPreference({ ...saved.ref, owner: spec.agent });
+        } catch (cause) {
+          throw new Refusal('projection_unverified', 'verify', cause);
+        }
+        ensure('verify');
+        if (ledger.read(name).head !== head || ledger.savedChoice(name)?.ref.id !== saved.ref.id)
+          throw new Refusal('stale_response', 'verify');
+        if (remote.state !== 'confirmed' || remote.value !== value)
+          throw new Refusal('projection_unverified', 'verify');
+        return { head, status: 'confirmed', value };
+      }
       const view = tracker.read(spec.owner, name);
       const ref = ledger.projection(name);
       at('verify');

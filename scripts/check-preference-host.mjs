@@ -1,3 +1,4 @@
+import { justThisOnce } from './just-this-once.mjs';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
@@ -15,6 +16,7 @@ export async function checkHost(dir, client, agent, adapter) {
   const env = { [loaded.config.api.token_env]: mgmt, LUCENT_PREFERENCE_OWNER_TOKEN: secret };
   let enabled = true,
     offline = false,
+    verification = null,
     runtime,
     session,
     api,
@@ -23,15 +25,21 @@ export async function checkHost(dir, client, agent, adapter) {
   const transport = {
     workspaceId: client.workspaceId,
     async projectPreference(input) {
+      if (offline === 'before') throw Error('delivery interrupted before dispatch');
       const receipt = await client.projectPreference(input);
       saves.push(receipt.id);
       if (offline) throw Error('response lost');
       return receipt;
     },
-    readPreference: (input) => client.readPreference(input),
+    async readPreference(input) {
+      const result = await client.readPreference(input);
+      if (verification === 'revoke') enabled = false;
+      if (verification === 'mismatch') return { ...result, value: 'wrong room' };
+      return result;
+    },
     reconcilePreference: (input) => client.reconcilePreference(input),
   };
-  async function boot(plugin = true) {
+  async function boot(plugin = true, task = 'music') {
     runtime = new ArdentRuntime(home, loaded.config, env);
     journal = new Journal(runtime.store.db);
     session = runtime.store.session('alice', 'direct', 'subject');
@@ -41,7 +49,7 @@ export async function checkHost(dir, client, agent, adapter) {
       owner: 'alice',
       agent,
       workspace: client.workspaceId,
-      task: 'music',
+      task,
       field: 'room',
       definition: 'Listening room',
     };
@@ -97,12 +105,29 @@ export async function checkHost(dir, client, agent, adapter) {
     const override = await apply(event('temporary room = patio'), a.head);
     assert.equal(override.value, 'patio');
     assert.equal((await client.getMemory(saves[0])).content, 'den');
+    const saved = { action: 'saved' };
+    assert.equal((await call(saved)).value, 'den');
+    await call(saved, 403, mgmt, 'wrong');
+    verification = 'mismatch';
+    const mismatch = await call(saved, 409);
+    assert.equal(mismatch.reason, 'projection_unverified');
+    assert.ok(!('value' in mismatch));
+    verification = 'revoke';
+    const revoked = await call(saved, 403);
+    assert.equal(revoked.reason, 'authorization');
+    assert.ok(!('value' in revoked));
+    enabled = true;
+    verification = null;
     const local = await apply(event('local room = studio'), override.head);
     assert.equal(local.value, 'studio');
+    assert.equal((await call(saved)).value, null);
     await assert.rejects(client.getMemory(saves[0]));
     offline = true;
     await reason(apply(event('save room = kitchen'), local.head, 409), 'delivery_pending');
     const blocked = await call(read, 409);
+    const pending = await call(saved, 409);
+    assert.equal(pending.reason, 'delivery_pending');
+    assert.ok(!('value' in pending));
     assert.equal(blocked.reason, 'delivery_pending');
     assert.ok(blocked.pending && blocked.head && !('value' in blocked));
     await reason(apply(event('temporary room = attic'), blocked.head, 409), 'change_refused');
@@ -135,6 +160,24 @@ export async function checkHost(dir, client, agent, adapter) {
     runtime.close();
     await boot();
     assert.equal((await call(read)).status, 'withdrawn');
+    assert.equal((await call(saved)).value, null);
+    runtime.close();
+    await boot(true, 'jazz');
+    assert.equal((await call(read)).status, 'unset');
+    await justThisOnce({
+      store: () => runtime.store,
+      restart: async () => { runtime.close(); await boot(true, 'jazz'); },
+      checkIsolation: async () => {
+        runtime.close();
+        await boot(true, 'classical');
+        assert.equal((await call(saved)).value, null);
+        runtime.close();
+        await boot(true, 'jazz');
+        assert.equal((await call(saved)).value, 'den');
+      },
+      interrupt: (flag) => { offline = flag ? 'before' : false; },
+      call, apply, event, client, saves,
+    });
     console.log(
       'PASS: authenticated Ardent profile, owner sources, correction, disabled modes, rollback, restart and erasure',
     );

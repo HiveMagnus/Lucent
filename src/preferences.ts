@@ -461,6 +461,23 @@ export class PreferenceLedger {
       revisions: [...new Map(refs.map((r) => [r.revision, r])).values()],
     };
   }
+  // Explicit owner lookup for a fresh conversation. Only skip temporary
+  // overrides, never a local change, withdrawal, dispute or pending write.
+  savedChoice(name: string) {
+    this.enabled();
+    field.parse(name);
+    if (this.host.canPersist?.(this.owner, name) !== true) throw Error('Preference authorization changed');
+    const { entries, receipts, claims, fences } = this.history();
+    if (claims.has(name) || fences.has(name) || this.pending(name)) throw Error('Preference delivery pending');
+    const selected = entries.findLast((e) => e.field === name && decision(e) && !e.override);
+    if (!selected?.persist || !committed(selected)) return null;
+    const ack = receipts.findLast((r) => r.field === name);
+    if (ack?.revision !== selected.revision) throw Error('Missing preference receipt');
+    return {
+      ref: { id: ack.memory, lineage: digest([this.namespace, name]), revision: ack.revision, workspace: this.owner.workspace },
+      evidence: { namespace: this.namespace, field: name, head: selected.revision, revisions: this.evidence(entries, selected) },
+    };
+  }
   projection(name: string) {
     const view = this.read(name);
     if (!view.decision || this.host.canPersist?.(this.owner, name) !== true) return null;
