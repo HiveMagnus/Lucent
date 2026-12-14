@@ -354,7 +354,15 @@ export class PreferenceLedger {
         if (c.source.role !== (c.operation === 'propose' ? 'assistant' : 'user')) throw Error('Wrong evidence author');
         if (c.erase && (c.operation !== 'withdraw' || fences.has(c.field) || !c.persist))
           throw Error('Erasure requires an explicit authorized withdrawal');
-        if (c.override && (c.operation !== 'choose' || c.persist || claims.has(c.field) || fences.has(c.field)))
+        // An override hides the field's saved decision from the outbox, so that decision must
+        // already be delivered. Otherwise it would never reach the store and nothing would stay pending.
+        const saved = lineage.findLast((e) => decision(e) && !e.override);
+        const undelivered =
+          !!saved?.persist && receipts.findLast((a) => a.field === c.field)?.revision !== saved.revision;
+        if (
+          c.override &&
+          (c.operation !== 'choose' || c.persist || claims.has(c.field) || fences.has(c.field) || undelivered)
+        )
           throw Error('Invalid temporary override');
         if (
           c.restart &&

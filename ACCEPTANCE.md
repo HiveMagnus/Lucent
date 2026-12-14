@@ -182,6 +182,7 @@ The gate requires locked builds, the Python SDK dependencies, Node 24.22.3 or
 | Rendering | A copy-only prompt reproduced 216 supplied answers. | This does not measure reasoning. |
 | Reasoning | On 100 checkpoint probes in five constructed 200-turn histories, scoped context scored 72/100 and full context 58/100. On 50 fresh cases, scoped scored 44/50 and full 46/50. | Quality varied with turn order. |
 | Operations | The private three-product check requires restart, lost request, lost acknowledgment, purge, access and rollback checks. | A unit test or synthetic score alone does not establish operational readiness. |
+| Ledger sequences | A seeded unit test replays 400 owner sequences of save, local change, temporary override, withdrawal, erasure, restart and remote deletion with lost requests, lost replies and process restarts. | Fixture only. The store is a synthetic model of one private chain, with one field, access always allowed and no competing writer. |
 
 The historical single-model checkpoint runs used Qwen4-35B-A3B, thinking off,
 temperature zero, seed zero, and annotated aliases for both original and latest
