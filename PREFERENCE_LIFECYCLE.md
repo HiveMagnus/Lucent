@@ -4,7 +4,7 @@ The authenticated host binds the workspace, private agent, profile, conversation
 
 | Owner intent | Local read | Remote work |
 | --- | --- | --- |
-| Explicit temporary override | Local choice only | Keep the saved default. Require an explicit override and no unresolved remote operation. |
+| Explicit temporary override | Local choice only | Keep the saved default. Require an explicit override and no unresolved remote operation, including a saved choice not yet delivered. |
 | Replacement without saving | Local choice only | Retire an earlier saved choice using a value-free marker. Never send the replacement. |
 | Durable replacement | Current confirmed choice | Claim and verify one authorized successor. |
 | Dispute, uncertainty or withdrawal | Withhold | Suppress stale saved data. A withdrawal prevents restoration across that boundary. |

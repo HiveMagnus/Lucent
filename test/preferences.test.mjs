@@ -223,6 +223,19 @@ test('local edits default to suppression, only deliberate overrides preserve a s
   assert.equal(l.pending('room').status, 'withdrawn');
   assert.equal(l.projection('room'), null);
 });
+test('a temporary override waits until the saved choice it preserves is delivered', async (t) => {
+  const { ledger: l, j } = open(t);
+  j.setMode('observe');
+  const [a] = l.apply(batch(1, item(1, null, 'choose', { persist: true })));
+  assert.throws(() => l.apply(batch(2, item(2, a, 'choose', { override: true }))), /temporary override/);
+  assert.equal(l.pending('room').revision, a);
+  const client = { workspaceId: 'a', projectPreference: async () => ({ id: 'saved' }) };
+  assert.equal(await l.publish('room', () => 'private value', client, 'agent'), 'saved');
+  const [b] = l.apply(batch(2, item(2, a, 'choose', { override: true })));
+  const [c] = l.apply(batch(3, item(3, b, 'choose', { override: true })));
+  assert.equal(l.read('room').confirmed, c);
+  assert.equal(l.pending('room'), null);
+});
 test('restart is an explicit new choice with consent and a known predecessor', (t) => {
   const { ledger: l, j } = open(t);
   j.setMode('observe');

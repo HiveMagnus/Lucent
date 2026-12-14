@@ -298,7 +298,7 @@ actually confirmed a choice. Never apply model output directly as a trusted even
   host `canPersist` decision. Invoke `publish` with a trusted value resolver, a matching
   workspace HiveMem client supporting `projectPreference`, and the expected agent ID.
   Retry an outstanding claim with the same evidence after a lost response. Only a verified
-  acknowledgement advances the projection. An unsaved replacement queues a value-free retirement. Only an explicit temporary override preserves the saved default.
+  acknowledgement advances the projection. An unsaved replacement queues a value-free retirement. Only an explicit temporary override preserves the saved default. It is refused until that saved choice has been delivered.
   The host must propagate withdrawals to HiveMem and suppress access immediately on
   permission changes. Memory cannot authorize an action.
 

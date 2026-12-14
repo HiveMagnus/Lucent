@@ -69,6 +69,9 @@ export interface PreferenceHost {
 const kind = 'preference_event_v1';
 const stored = z.object({ event: hash, commit: hash, sequence: z.int().positive(), entries: z.array(entry) });
 const receipt = z.object({ field, revision: hash, memory: key });
+// Built once. The journal replay parses one of these per record.
+const claimed = receipt.omit({ memory: true });
+const agentBinding = z.object({ id: hash });
 type Fence = {
   field: string;
   revision: string;
@@ -142,7 +145,7 @@ export class PreferenceLedger {
           }
         }
         if (r.kind === 'preference_restart_refused_v1') {
-          const { field: name, revision } = receipt.omit({ memory: true }).parse(r.data);
+          const { field: name, revision } = claimed.parse(r.data);
           const fence = fences.get(name);
           if (fence?.mode !== 'restart' || fence.revision !== digest(['boundary', revision]))
             throw Error('Unexpected restart refusal');
@@ -157,7 +160,7 @@ export class PreferenceLedger {
           fences.delete(ack.field);
         }
         if (r.kind === 'preference_claim_v1') {
-          const c = receipt.omit({ memory: true }).parse(r.data);
+          const c = claimed.parse(r.data);
           claims.set(c.field, c.revision);
         }
         if (r.kind === 'preference_ack_v1') {
@@ -215,7 +218,7 @@ export class PreferenceLedger {
     this.journal.db.transaction(() => {
       this.enabled();
       const prior = this.journal.lastEvent(this.namespace, 'preference_agent_v1');
-      if (prior && z.object({ id: hash }).parse(prior.data).id !== id) throw Error('Preference agent mismatch');
+      if (prior && agentBinding.parse(prior.data).id !== id) throw Error('Preference agent mismatch');
       if (!prior) this.journal.append(this.namespace, 'preference_agent_v1', { id });
     })();
   }
@@ -351,7 +354,15 @@ export class PreferenceLedger {
         if (c.source.role !== (c.operation === 'propose' ? 'assistant' : 'user')) throw Error('Wrong evidence author');
         if (c.erase && (c.operation !== 'withdraw' || fences.has(c.field) || !c.persist))
           throw Error('Erasure requires an explicit authorized withdrawal');
-        if (c.override && (c.operation !== 'choose' || c.persist || claims.has(c.field) || fences.has(c.field)))
+        // An override hides the field's saved decision from the outbox, so that decision must
+        // already be delivered. Otherwise it would never reach the store and nothing would stay pending.
+        const saved = lineage.findLast((e) => decision(e) && !e.override);
+        const undelivered =
+          !!saved?.persist && receipts.findLast((a) => a.field === c.field)?.revision !== saved.revision;
+        if (
+          c.override &&
+          (c.operation !== 'choose' || c.persist || claims.has(c.field) || fences.has(c.field) || undelivered)
+        )
           throw Error('Invalid temporary override');
         if (
           c.restart &&
