@@ -1,5 +1,7 @@
 # Lucent
 
+**Codex users.** See the [Lucent Codex Memory Linux preview](integrations/codex-memory/README.md) for the separate, opt-in public snapshot trial.
+
 Lucent helps Ardent operators study how an agent selects evidence and calibrates its predictions.
 
 ```console
