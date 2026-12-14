@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add the standalone Lucent Codex Memory 0.1.0-rc.1 preview for Linux. It ships as a separate source archive and leaves the npm package version unchanged.
+
 - Refuse a temporary override while the saved choice it preserves is still undelivered. Previously that choice never reached the store and nothing stayed pending.
 - Build the journal's event and state row schemas once. Replaying a preference journal no longer compiles a schema per row.
 - Add a seeded test of owner decisions through lost requests, lost replies and restarts against a synthetic store model.

@@ -1,0 +1,30 @@
+{
+  "lucent": [
+    "Lucent",
+    "5666c0bb410975834260012703d1d16dce5d3143",
+    "package.json",
+    "0.5.0",
+    "2026-12-13"
+  ],
+  "emberfold": [
+    "Emberfold",
+    "ba9724e728eb3fc40324280637b8a28ac14e04b8",
+    "packages/core/package.json",
+    "0.11.0",
+    "2026-12-13"
+  ],
+  "hivemem": [
+    "HiveMem",
+    "e5a5ccdc370454b595c80c9dd8bf39c398b0f6b4",
+    "ts-core/package.json",
+    "1.18.0",
+    "2026-12-13"
+  ],
+  "sdk": [
+    "HiveMem",
+    "e5a5ccdc370454b595c80c9dd8bf39c398b0f6b4",
+    "sdks/typescript/package.json",
+    "1.6.0",
+    null
+  ]
+}

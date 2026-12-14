@@ -1,5 +1,11 @@
 # Candidate acceptance coverage
 
+## Codex Memory 0.1.0-rc.1
+
+The offline checks in `integrations/codex-memory/check.py` exercise isolated installation, scoped public lookup, repeated delivery, interruption, compaction and removal. Two disposable Codex threads using the installed treatment commands returned the expected versions in eight replies. The second check also matched six pinned links. This small smoke test provides no estimate of everyday savings or accuracy.
+
+## Lucent core
+
 This ledger distinguishes live home-lab observations from deterministic tests. The protocol identifiers refer to the product requirements. Private reports and screenshots are kept outside version control.
 
 | ID | Coverage | Evidence and limits |
