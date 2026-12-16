@@ -48,3 +48,28 @@ Eligibility is checked every time. A completed metered turn with a nonempty repl
 ```
 
 The report separates emissions, confirmations and reuse. A version match is a limited proxy for accuracy. Disable renames the reader so loaded commands also stop working. It only removes a byte-identical hooks.json. If you changed that file, remove only this trial's entries yourself. Check /hooks and start a fresh session. The remaining directory named lucent-revision-trial contains only this installation and can be removed after you finish reviewing the reports.
+
+### Checking integration delivery
+
+The submit handler trims surrounding ASCII spaces, tabs and line endings before
+selection. It rejects embedded lines, control characters and structured prompt
+values. It never looks for a question inside additional instructions. The same
+selection runs for both session arms. Only the prefetch arm can emit evidence.
+
+For an explicit acceptance check, submit the following as plain text.
+
+    Which version of Magnus does Hive pin? Include the retrieval receipt if supplied.
+
+Only this exact diagnostic question requests a per-turn receipt. The handler
+checks the final message for the same receipt in memory and stores a boolean.
+The report separates eligible lookups, writes to stdout, completed metered
+turns, reuse and proof echoes. A completed turn alone cannot prove that the
+model read the evidence. A missing echo is inconclusive. Exclude acceptance
+tests from estimates of ordinary use.
+
+New diagnostic rows follow the existing 30-day turn retention. They contain
+fixed categories and counts, including a client label when the event provides
+one. Unknown clients stay unknown. Handler time excludes sandbox startup.
+Failures before Python starts or while the database is unavailable cannot
+self-report. Existing rows without diagnostics remain intact. After changing
+hook commands, review the new commands in /hooks before testing them.

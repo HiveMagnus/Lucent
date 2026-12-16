@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Normalize boundary whitespace for the optional Codex Memory preview. Record fixed diagnostic categories and support a per-turn receipt check without storing messages.
+
 ## 0.6.0 - 2026-12-14
 
 - Add an explicit saved-choice lookup and an authenticated Ardent walkthrough for temporary overrides, withdrawal and interrupted delivery. Continuity adapter 0.3.0 exposes the optional owner action.
