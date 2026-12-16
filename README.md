@@ -2,7 +2,7 @@
 
 [Just this once](JUST_THIS_ONCE.md) shows how an authenticated owner can read a saved choice across conversations while keeping a temporary override local.
 
-**Codex users.** See the [Lucent Codex Memory Linux preview](integrations/codex-memory/README.md) for the separate, opt-in public snapshot trial.
+**Codex users.** See the [Lucent Codex Memory Linux preview](integrations/codex-memory/README.md) for the separate, opt-in public snapshot trial. It handles Desktop line endings and includes a diagnostic receipt check for delivery.
 
 Lucent helps Ardent operators study how an agent selects evidence and calibrates its predictions.
 

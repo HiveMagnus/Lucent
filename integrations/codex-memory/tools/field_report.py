@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
 """Read aggregate field metrics or attach a binary grade to one completed turn."""
 import argparse
+from collections import Counter
 import math
 from pathlib import Path
 import sqlite3
@@ -43,6 +44,27 @@ def report(rows):
     print('Pin match checks version presence only. Missing scores are excluded. Compare eligible turns first.')
 
 
+def diagnostics(db,cutoff):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='diagnoses'").fetchone():
+        return
+    rows=db.execute("""SELECT d.*,v.mode,v.confirmed,t.eligible FROM diagnoses d
+        JOIN turns t ON d.turn=t.id JOIN delivery v ON v.turn=t.id
+        WHERE t.day>?""",(cutoff,)).fetchall()
+    print('Instrumented submissions',len(rows))
+    for name in ('client','hook','reader','shape','reason','fallback'):
+        print(name,dict(Counter(r[name] for r in rows)))
+    print('Lookup attempts / emitted / normal metered Stop / reuse / proof echoes',
+          sum(r['attempted'] for r in rows),sum(r['emitted'] for r in rows),
+          sum(r['confirmed'] and r['emitted'] for r in rows),
+          sum(r['mode']==2 for r in rows),sum(r['echoed'] for r in rows))
+    elapsed=sorted(r['latency_us'] for r in rows if r['latency_us'])
+    if elapsed:
+        print('Submit handler microseconds median / p95',statistics.median(elapsed),
+              elapsed[math.ceil(.95*len(elapsed))-1])
+    print('Recorded handler errors',dict(db.execute(
+        'SELECT category,sum(n) FROM hook_errors WHERE day>? GROUP BY category',(cutoff,))))
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--days',type=int,choices=range(1,31),default=30)
@@ -69,6 +91,7 @@ def main():
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='delivery'").fetchone():
             print('Revision trial · emitted / confirmed / reused',*db.execute(
                 'SELECT coalesce(sum(mode=1),0),coalesce(sum(confirmed),0),coalesce(sum(mode=2),0) FROM delivery JOIN turns ON turns.id=delivery.turn WHERE day>?',(cutoff,)).fetchone())
+        diagnostics(db,cutoff)
         report(db.execute('SELECT * FROM turns WHERE day>?',(cutoff,)).fetchall())
     db.close()
 

@@ -6,6 +6,8 @@ The [saved-choice walkthrough](JUST_THIS_ONCE.md) uses scripted owner actions an
 
 The offline checks in `integrations/codex-memory/check.py` exercise isolated installation, scoped public lookup, repeated delivery, interruption, compaction and removal. Two disposable Codex threads using the installed treatment commands returned the expected versions in eight replies. The second check also matched six pinned links. This small smoke test provides no estimate of everyday savings or accuracy.
 
+The updated source adds synthetic CLI and Desktop framing, privacy and receipt regressions. A separate local trial with a later public snapshot confirmed a per-turn receipt in both clients. The source preview still pins its own historical snapshot. The receipt experiment establishes delivery only.
+
 ## Lucent core
 
 This ledger distinguishes live home-lab observations from deterministic tests. The protocol identifiers refer to the product requirements. Private reports and screenshots are kept outside version control.

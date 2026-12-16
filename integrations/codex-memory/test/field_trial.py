@@ -98,3 +98,50 @@ with tempfile.TemporaryDirectory() as base:
     restore(root,active)
     assert active.read_bytes()==(root/"hooks.json").read_bytes() and not (folder/"key").exists()
     print('PASS assignment, controls, eligibility, retries, usage, scoring, interruptions, ratings, privacy, retention, concurrency and hash guards')
+
+# Desktop appends a newline to single-line text. Metadata must never
+# participate in selection or be copied to the telemetry store.
+with tempfile.TemporaryDirectory() as tmp:
+    root=Path(tmp)/'trial'
+    build(root)
+    wrap(root)
+    folder=root/'field'
+    key=(folder/'key').read_bytes()
+    sid=next(str(i) for i in range(128) if tag(key,'session',str(i))[0]&1)
+    spec=json.loads((folder/'hooks.json').read_text())['hooks']
+    db=sqlite3.connect(folder/'data/metrics.db')
+    question='Which version of Magnus does Hive pin?'
+    def invoke(name,i,**values):
+        body=dict(hook_event_name=name,session_id=sid,turn_id=str(i),
+                  cwd='/example',transcript_path='/PRIVATE_CANARY',**values)
+        command=spec[name][0]['hooks'][0]['command']
+        out=subprocess.run(['/bin/sh','-c',command],input=json.dumps(body).encode(),
+                           capture_output=True,check=True,timeout=4).stdout
+        return json.loads(out)['hookSpecificOutput']['additionalContext'] if out else None
+    def prompt(i,q,**metadata):
+        return invoke('UserPromptSubmit',i,prompt=q,**metadata)
+    baseline=prompt(1,question,source='exec')
+    assert baseline and 'magnus' in baseline
+    assert prompt(2,question+'\n',originator='Codex Desktop',permission_mode='default')==baseline
+    assert prompt(3,'\t'+question+'\r\n',source='vscode')==baseline
+    for i,q in enumerate([question+'\nPRIVATE_CANARY',{'text':question},
+                          [question],None,'<metadata>'+question+'</metadata>',
+                          question+' '*512,'\r\n','\u200b'+question],4):
+        assert not prompt(i,q,client='PRIVATE_CANARY')
+    proof=prompt(12,question+' Include the retrieval receipt if supplied.\n')
+    token=proof.split('Retrieval receipt: ')[1]
+    assert token.startswith('LCR-')
+    invoke('Stop',12,last_assistant_message='PRIVATE_CANARY '+token)
+    rows=db.execute('select client,shape,reason,attempted,emitted,echoed,latency_us from diagnoses order by turn').fetchall()
+    assert rows[0][:5]==('cli','plain','eligible',1,1)
+    assert rows[1][:5]==('desktop','lf','eligible',1,1)
+    assert rows[2][:2]==('unknown','crlf')
+    assert all(row[4]==0 for row in rows[3:-1])
+    assert rows[-1][5]==1 and all(row[6]>0 for row in rows)
+    command=spec['UserPromptSubmit'][0]['hooks'][0]['command']
+    assert not subprocess.check_output(['/bin/sh','-c',command],input=b'{')
+    assert db.execute('select category,n from hook_errors').fetchall()==[('input',1)]
+    db.close()
+    raw=(folder/'data/metrics.db').read_bytes()
+    assert all(x.encode() not in raw for x in ('PRIVATE_CANARY',question,token))
+print('PASS CLI and Desktop framing, malformed inputs, telemetry, receipt echo and privacy')

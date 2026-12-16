@@ -39,12 +39,66 @@ def count(u, k):
 # every decision, including repeats. Store only keyed, short-lived identifiers.
 TTL = 3600000
 
+# Fixed labels only. Never forward arbitrary client fields to telemetry.
+HOOK_REV = 'boundary-1'
+READER_REV = 'public-4012'
+PROBE = 'Which version of Magnus does Hive pin? Include the retrieval receipt if supplied.'
+
+def receipt(key, tid):
+    return 'LCR-' + tag(key, 'acceptance-receipt', tid).hex()[:16]
+
+def classify(event, lookup):
+    raw = event.get('prompt')
+    if not isinstance(raw, str):
+        return None, 'missing_text', 'other', 0, False
+    if len(raw) > 512:
+        return None, 'size', 'long', 0, False
+    # Normalize framing only. Never extract questions from instructions or attachments.
+    text = raw.strip(' \t\r\n')
+    shape = ('crlf' if raw.endswith('\r\n') else 'lf' if raw.endswith('\n')
+             else 'padded' if raw != text else 'plain')
+    if not text or not text.isascii() or any(ord(c) < 32 for c in text):
+        return None, 'format', shape, 0, False
+    probe = text == PROBE
+    if probe:
+        text = text.split('?')[0] + '?'
+    fact = lookup(dict(event, prompt=text))
+    if fact:
+        reason = 'eligible'
+    elif re.search(r'\b(?:live|running|latest|production|installed|current|ci|today)\b', text, re.I):
+        reason = 'live_scope'
+    elif re.search(r'\b(?:deploy|edit|implement|fix|private|ignore|skip|write|update|execute)\b', text, re.I):
+        reason = 'excluded'
+    elif re.search(r'\b(?:hive|lucent|emberfold|hivemem)\b', text, re.I):
+        reason = 'unmatched'
+    else:
+        reason = 'outside_catalog'
+    return fact, reason, shape, 1, probe
+
+def client(event):
+    for name in ('originator', 'client', 'source', 'client_name'):
+        value = event.get(name)
+        if value in ('Codex Desktop', 'codex_desktop'):
+            return 'desktop'
+        if value in ('codex_cli_rs', 'codex_exec', 'cli', 'exec'):
+            return 'cli'
+    return 'unknown'
+
 def schema(db):
     db.execute("""CREATE TABLE IF NOT EXISTS delivery(
         turn INTEGER PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
         mode INTEGER NOT NULL, confirmed INTEGER DEFAULT 0,
         scope BLOB, fact BLOB, expires INTEGER)""")
     db.execute("CREATE INDEX IF NOT EXISTS receipts ON delivery(scope,fact)")
+
+    db.execute("""CREATE TABLE IF NOT EXISTS diagnoses(
+        turn INTEGER PRIMARY KEY REFERENCES turns ON DELETE CASCADE,
+        client TEXT, hook TEXT, reader TEXT, shape TEXT, reason TEXT,
+        attempted INTEGER, fallback TEXT, emitted INTEGER DEFAULT 0,
+        probe INTEGER, echoed INTEGER DEFAULT 0, latency_us INTEGER DEFAULT 0)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS hook_errors(
+        day INTEGER, hook TEXT, category TEXT, n INTEGER,
+        PRIMARY KEY(day,hook,category))""")
 
 def invalidate(db, cohort):
     db.execute("""UPDATE delivery SET scope=NULL,fact=NULL,expires=NULL
@@ -68,7 +122,7 @@ def submit(db,key,e,cohort,turn,result,arm,now):
                (turn,2 if reuse else 1,scope,fact if scope else None,now+TTL))
     return None if reuse else result
 
-def process(db, key, e, lookup, pins, now):
+def process(db, key, e, lookup, pins, now, trace=None):
     name = e.get('hook_event_name')
     sid, tid = e.get('session_id'), e.get('turn_id')
     if name not in EVENTS or e.get('agent_id') or not all(
@@ -91,7 +145,10 @@ def process(db, key, e, lookup, pins, now):
             db.execute("""UPDATE turns SET state=3, pending=NULL, expected=NULL, started=NULL
                           WHERE state=0 AND started < ?""", (now-DAY*1000,))
             db.execute("DELETE FROM seen WHERE turn IN (SELECT id FROM turns WHERE state=3)")
-            result = lookup(e)
+            db.execute('DELETE FROM hook_errors WHERE day<=?',(day-30,))
+            result, reason, shape, attempted, probe = classify(e, lookup)
+            if result and probe and arm:
+                result += ' Retrieval receipt: ' + receipt(key, tid)
             # Only a keyed comparison value lives until Stop. No text in SQL.
             target = next((tag(key, 'pin', tid, k) for k in pins
                            if result and result.startswith('Component version: '+k+' ')), None)
@@ -99,7 +156,16 @@ def process(db, key, e, lookup, pins, now):
                  (day,cohort,arm,eligible,pending,expected,started) VALUES(?,?,?,?,?,?,?)""",
                  (day,cohort,arm,int(bool(result)),pending,target,now))
             if cursor.rowcount:
-                return submit(db,key,e,cohort,cursor.lastrowid,result,arm,now)
+                turn = cursor.lastrowid
+                output = submit(db,key,e,cohort,turn,result,arm,now)
+                fallback = reason if not result else ('stock' if not arm else 'none' if output else 'reuse')
+                db.execute("""INSERT INTO diagnoses
+                    (turn,client,hook,reader,shape,reason,attempted,fallback,probe)
+                    VALUES(?,?,?,?,?,?,?,?,?)""",
+                    (turn,client(e),HOOK_REV,READER_REV,shape,reason,attempted,fallback,int(probe)))
+                if trace is not None:
+                    trace.append(turn)
+                return output
             return
         row = db.execute("SELECT id,started,expected FROM turns WHERE pending=?", (pending,)).fetchone()
         if not row:
@@ -133,6 +199,8 @@ def process(db, key, e, lookup, pins, now):
                     candidates = versions - {'4.0.12'}
                     if len(candidates) <= 1:
                         score = int(version in candidates)
+        if completed and isinstance(msg,str) and receipt(key,tid) in msg:
+            db.execute('UPDATE diagnoses SET echoed=1 WHERE turn=? AND probe=1 AND emitted=1',(i,))
         # A successful model request and a normal nonempty Stop are the
         # available proxy for delivery. Never refresh a receipt on reuse.
         metered=db.execute("SELECT input>0 AND output>0 AND missing=0 FROM turns WHERE id=?",(i,)).fetchone()[0]
@@ -148,21 +216,38 @@ def process(db, key, e, lookup, pins, now):
 
 def run(lookup,pins):
     os.umask(0o077)
+    start = time.monotonic_ns()
     now = time.time_ns()//1000000
-    data = sys.stdin.buffer.read(4*1024*1024+1)
-    if len(data)>4*1024*1024:
-        return
-    e = json.loads(data)
-    if not isinstance(e,dict):
-        return
-    key = open('/key','rb').read(33)
-    if len(key)!=32:
-        return
     db = sqlite3.connect('file:/data/metrics.db?mode=rw',uri=True,timeout=.25)
     try:
-        result = process(db,key,e,lookup,pins,now)
+        stage = 'input'
+        data = sys.stdin.buffer.read(4*1024*1024+1)
+        if len(data)>4*1024*1024:
+            raise ValueError()
+        e = json.loads(data)
+        if not isinstance(e,dict):
+            raise ValueError()
+        stage = 'key'
+        key = open('/key','rb').read(33)
+        if len(key)!=32:
+            raise ValueError()
+        trace = []
+        stage = 'process'
+        result = process(db,key,e,lookup,pins,now,trace)
+        stage = 'output'
+        if result:
+            print(json.dumps({'hookSpecificOutput':{'hookEventName':'UserPromptSubmit',
+                                                    'additionalContext':result}}),flush=True)
+        if trace:
+            stage = 'metrics'
+            with db:
+                db.execute('UPDATE diagnoses SET emitted=?,latency_us=? WHERE turn=?',
+                    (int(bool(result)),(time.monotonic_ns()-start)//1000,trace[0]))
+    except Exception:
+        db.rollback()
+        with db:
+            schema(db)
+            db.execute("""INSERT INTO hook_errors VALUES(?,?,?,1)
+                ON CONFLICT(day,hook,category) DO UPDATE SET n=n+1""",(now//(DAY*1000),HOOK_REV,stage))
     finally:
         db.close()
-    if result:
-        print(json.dumps({'hookSpecificOutput':{'hookEventName':'UserPromptSubmit',
-                                                'additionalContext':result}}))

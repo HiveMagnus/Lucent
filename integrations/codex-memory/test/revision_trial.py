@@ -11,6 +11,7 @@ ids={tag(key,'session',str(i))[0]&1:str(i) for i in range(50)}
 t=100000000
 def event(name,i,arm=1,cwd='/workspace',fact='snapshot-1',**kw):
     e=dict(hook_event_name=name,session_id=ids[arm],cwd=cwd,**kw)
+    e.setdefault('prompt','synthetic question')
     if i is not None:e['turn_id']=str(i)
     return process(db,key,e,lambda _:fact,{},t)
 def ask(i,**kw):return event('UserPromptSubmit',i,**kw)
@@ -70,3 +71,12 @@ for text in ('PRIVATE','snapshot-1','workspace','/other'):
     assert text not in str(list(db.iterdump()))
 assert db.execute('pragma foreign_key_check').fetchall()==[]
 print('PASS stock, pending race, interruption, scope, packet change, opt-out, no usage, compact, expiry, resume, missing usage, subagent, reporting and privacy')
+
+# Exercise the real boundary parser in CI even on hosts without user namespaces.
+from field import classify
+for suffix,shape in [('', 'plain'), ('\n','lf'), ('\r\n','crlf')]:
+    question='Which version of Magnus does Hive pin?'
+    result=classify({'prompt':question+suffix},lambda e:e['prompt'])
+    assert result[:3]==(question,'eligible',shape)
+for invalid in ('first\nsecond','first\rsecond', 'a'*513, None, {}):
+    assert classify({'prompt':invalid},lambda _: 'unexpected')[0] is None
