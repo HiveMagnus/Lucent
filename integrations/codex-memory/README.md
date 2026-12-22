@@ -61,7 +61,10 @@ For an explicit acceptance check, submit the following as plain text.
     Which version of Magnus does Hive pin? Include the retrieval receipt if supplied.
 
 Only this exact diagnostic question requests a per-turn receipt. The handler
-checks the final message for the same receipt in memory and stores a boolean.
+checks the final message for a complete, session-specific receipt and stores a boolean.
+The ordinary stock and prefetch totals exclude these probes. The separate
+diagnostic counts show how often a receipt was emitted and echoed. A probe
+cannot receive a manual rating.
 The report separates eligible lookups, writes to stdout, completed metered
 turns, reuse and proof echoes. A completed turn alone cannot prove that the
 model read the evidence. A missing echo is inconclusive. Exclude acceptance

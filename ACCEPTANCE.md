@@ -8,6 +8,12 @@ The offline checks in `integrations/codex-memory/check.py` exercise isolated ins
 
 The updated source adds synthetic CLI and Desktop framing, privacy and receipt regressions. A separate local trial with a later public snapshot confirmed a per-turn receipt in both clients. The source preview still pins its own historical snapshot. The receipt experiment establishes delivery only.
 
+The sandbox installation check exercises CLI and Desktop event fixtures in both
+session arms, checks the report after receipt echoes and verifies rating refusal.
+The in-memory test rejects cross-session and malformed echoes and verifies
+extension expiry and retention. These checks require no model and provide no
+evidence of changed accuracy or delivery in a real client.
+
 ## Lucent core
 
 This ledger distinguishes live home-lab observations from deterministic tests. The protocol identifiers refer to the product requirements. Private reports and screenshots are kept outside version control.
