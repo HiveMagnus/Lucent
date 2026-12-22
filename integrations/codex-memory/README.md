@@ -1,5 +1,5 @@
 # Lucent Codex Memory
-## 0.1.0-rc.1 · Linux preview
+## 0.1.0-rc.2 · Linux preview
 
 This local Codex hook supplies a short, cited fact when you ask about a supported public Hive release or package. It leaves your conversation intact. It sends no requests to a separate AI provider. Codex still sends your normal conversation and any added context to its configured model.
 

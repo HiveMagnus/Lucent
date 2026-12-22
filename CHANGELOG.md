@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## Codex Memory 0.1.0-rc.2 - 2026-12-22
+
+This opt-in Linux preview is a separate source archive. Lucent on npm stays at 0.6.0.
+
+- Commit delivery diagnostics before emitting context. Allow brief concurrent writers and return no context when the metrics store remains busy.
 - Keep Codex Memory receipt checks separate from ordinary measurements. A valid echo
   must match the complete code issued for that session and turn.
 
