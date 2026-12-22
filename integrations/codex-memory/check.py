@@ -4,7 +4,7 @@ from pathlib import Path
 if not __debug__:raise SystemExit('Run verification without -O')
 here=Path(__file__).resolve().parent
 sys.path.insert(0,str(here/'tools'))
-from field import tag
+from field import PROBE, tag
 for test in ('revision_trial','field_trial','public_hook'):
     subprocess.run([sys.executable,'-ISB',here/'test'/(test+'.py')],check=True)
 with tempfile.TemporaryDirectory(prefix='test trial ') as d:
@@ -12,6 +12,7 @@ with tempfile.TemporaryDirectory(prefix='test trial ') as d:
         p=subprocess.run([sys.executable,'-ISB',here/'trial.py',action],env={'HOME':d,'CODEX_HOME':d,'PATH':'/usr/bin:/bin'},capture_output=True)
         if ok and p.returncode:raise RuntimeError(p.stderr.decode())
         assert (p.returncode==0)==ok
+        return p.stdout
     run('stage')
     run('stage',False)
     active=Path(d,'hooks.json')
@@ -38,7 +39,34 @@ with tempfile.TemporaryDirectory(prefix='test trial ') as d:
             send('Stop',i,last_assistant_message='0.5.0 and 1.18.0')
     with sqlite3.connect(root/'field/data/metrics.db')as db:
         assert db.execute('select count(*),sum(confirmed),sum(mode=2) from delivery').fetchone()==(6,2,1)
-    run('report')
+    # Run the installed sandbox commands for both event framings and both
+    # session arms. No account, live client, stored transcript or model is used.
+    receipts=[]
+    for arm in (0,1):
+        sid=next(str(i)for i in range(256) if tag(key,'session',str(i))[0]&1==arm)
+        for tid,client,ending in ((10,'codex_cli_rs',''),(11,'Codex Desktop','\n')):
+            out=send('UserPromptSubmit',tid,prompt=PROBE+ending,originator=client)
+            assert bool(out)==bool(arm)
+            reply='synthetic'
+            if out:
+                payload=json.loads(out)['hookSpecificOutput']['additionalContext']
+                marker=payload.split('Retrieval receipt: ')[1]
+                assert marker.startswith('LCR-')
+                receipts.append(marker)
+                reply='4.7.0 '+marker
+            send('PostModelRequest',tid,token_usage=dict(input_tokens=110,cached_input_tokens=0,output_tokens=8))
+            send('Stop',tid,last_assistant_message=reply)
+    assert len(set(receipts))==2
+    summary=run('report')
+    assert b'Diagnostic probes / emitted / proof echoes 4 2 2' in summary
+    assert b'Observed submissions 6 ' in summary
+    assert all(value.encode() not in summary for value in [PROBE,*receipts])
+    with sqlite3.connect(root/'field/data/metrics.db') as db:
+        assert db.execute('SELECT client,count(*),sum(emitted),sum(echoed) FROM diagnoses WHERE probe=1 GROUP BY client ORDER BY client').fetchall()==[
+            ('cli',2,1,1),('desktop',2,1,1)]
+    grade=subprocess.run([sys.executable,'-ISB',root/'field/report.py','rate','correct'],capture_output=True)
+    assert grade.returncode and b'diagnostic probe' in grade.stderr
+    print('PASS isolated installation, CLI and Desktop probe framing, ordinary totals and rating refusal')
     run('disable')
     assert not active.exists()
     assert not send('UserPromptSubmit',4,prompt='Which Lucent version?')

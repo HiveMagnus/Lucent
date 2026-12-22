@@ -40,12 +40,12 @@ def count(u, k):
 TTL = 3600000
 
 # Fixed labels only. Never forward arbitrary client fields to telemetry.
-HOOK_REV = 'boundary-1'
+HOOK_REV = 'boundary-2'
 READER_REV = 'public-4012'
 PROBE = 'Which version of Magnus does Hive pin? Include the retrieval receipt if supplied.'
 
-def receipt(key, tid):
-    return 'LCR-' + tag(key, 'acceptance-receipt', tid).hex()[:16]
+def receipt(key, sid, tid):
+    return 'LCR-' + tag(key, 'acceptance-receipt-v2', sid, tid).hex()[:16]
 
 def classify(event, lookup):
     raw = event.get('prompt')
@@ -148,7 +148,7 @@ def process(db, key, e, lookup, pins, now, trace=None):
             db.execute('DELETE FROM hook_errors WHERE day<=?',(day-30,))
             result, reason, shape, attempted, probe = classify(e, lookup)
             if result and probe and arm:
-                result += ' Retrieval receipt: ' + receipt(key, tid)
+                result += ' Retrieval receipt: ' + receipt(key, sid, tid)
             # Only a keyed comparison value lives until Stop. No text in SQL.
             target = next((tag(key, 'pin', tid, k) for k in pins
                            if result and result.startswith('Component version: '+k+' ')), None)
@@ -199,7 +199,8 @@ def process(db, key, e, lookup, pins, now, trace=None):
                     candidates = versions - {'4.0.12'}
                     if len(candidates) <= 1:
                         score = int(version in candidates)
-        if completed and isinstance(msg,str) and receipt(key,tid) in msg:
+        if completed and isinstance(msg,str) and re.search(
+                r'(?<![\w-])' + receipt(key, sid, tid) + r'(?![\w-])', msg):
             db.execute('UPDATE diagnoses SET echoed=1 WHERE turn=? AND probe=1 AND emitted=1',(i,))
         # A successful model request and a normal nonempty Stop are the
         # available proxy for delivery. Never refresh a receipt on reuse.

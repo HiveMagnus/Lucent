@@ -7,8 +7,11 @@ import json,sqlite3,os,time,math
 
 def summarize(db,first):
     result={}
+    diagnosed = db.execute("SELECT 1 FROM sqlite_master WHERE name='diagnoses'").fetchone()
+    # Older readers had no receipt probes and did not create this table.
+    ordinary = ' AND NOT EXISTS (SELECT 1 FROM diagnoses WHERE turn=turns.id AND probe=1)' if diagnosed else ''
     for arm,name in enumerate(('stock','prefetch')):
-        rows=list(db.execute('SELECT cohort,eligible,state,ms,input+output,input+output-cached,attempts,missing,pin,rating FROM turns WHERE id>? AND arm=?',(first,arm)))
+        rows=list(db.execute('SELECT cohort,eligible,state,ms,input+output,input+output-cached,attempts,missing,pin,rating FROM turns WHERE id>? AND arm=?' + ordinary,(first,arm)))
         eligible=[r for r in rows if r[1]]
         done=[r for r in eligible if r[2]==1]
         usable=[r for r in done if r[6]>0 and not r[7]]
@@ -27,11 +30,16 @@ def summarize(db,first):
             p95_seconds=seconds[math.ceil(.95*len(seconds))-1] if seconds else None,
             single_pin_presence=grades(8),manual=grades(9))
     result['decision']='insufficient eligible sessions' if min(r['eligible_sessions'] for r in result.values())<30 else 'review session mix and graded coverage before expanding'
-    result['scope']='All eligible public snapshot requests since activation. Pin presence is not answer accuracy.'
+    result['scope']='Eligible public snapshot requests since activation, excluding diagnostic probes. Pin presence is not answer accuracy.'
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='delivery'").fetchone():
         counts=db.execute("""SELECT count(*),coalesce(sum(mode=1),0),coalesce(sum(confirmed),0),
-            coalesce(sum(mode=2),0) FROM delivery WHERE turn>?""",(first,)).fetchone()
+            coalesce(sum(mode=2),0) FROM delivery JOIN turns ON turns.id=delivery.turn WHERE turns.id>?""" + ordinary,(first,)).fetchone()
         result['revision_trial']=dict(zip(('observed','emitted','confirmed','reused'),counts))
+    if diagnosed:
+        counts = db.execute("""SELECT count(*) FILTER (WHERE t.arm=0),count(*) FILTER (WHERE t.arm=1),
+            coalesce(sum(d.emitted),0),coalesce(sum(d.echoed),0)
+            FROM diagnoses d JOIN turns t ON t.id=d.turn WHERE d.probe=1 AND d.turn>?""",(first,)).fetchone()
+        result['diagnostic_probes'] = dict(zip(('stock','prefetch','emitted','echoed'), counts))
     return result
 
 

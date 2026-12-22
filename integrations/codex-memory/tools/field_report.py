@@ -50,13 +50,17 @@ def diagnostics(db,cutoff):
     rows=db.execute("""SELECT d.*,v.mode,v.confirmed,t.eligible FROM diagnoses d
         JOIN turns t ON d.turn=t.id JOIN delivery v ON v.turn=t.id
         WHERE t.day>?""",(cutoff,)).fetchall()
-    print('Instrumented submissions',len(rows))
+    probes=[r for r in rows if r['probe']]
+    print('Diagnostic probes / emitted / proof echoes', len(probes), sum(r['emitted'] for r in probes),
+          sum(r['echoed'] for r in probes))
+    rows=[r for r in rows if not r['probe']]
+    print('Instrumented ordinary submissions',len(rows))
     for name in ('client','hook','reader','shape','reason','fallback'):
         print(name,dict(Counter(r[name] for r in rows)))
-    print('Lookup attempts / emitted / normal metered Stop / reuse / proof echoes',
+    print('Lookup attempts / emitted / normal metered Stop / reuse',
           sum(r['attempted'] for r in rows),sum(r['emitted'] for r in rows),
           sum(r['confirmed'] and r['emitted'] for r in rows),
-          sum(r['mode']==2 for r in rows),sum(r['echoed'] for r in rows))
+          sum(r['mode']==2 for r in rows))
     elapsed=sorted(r['latency_us'] for r in rows if r['latency_us'])
     if elapsed:
         print('Submit handler microseconds median / p95',statistics.median(elapsed),
@@ -75,6 +79,8 @@ def main():
     db=sqlite3.connect((root/'data/metrics.db').as_uri()+'?mode=rw',uri=True)
     db.row_factory=sqlite3.Row
     cutoff=int(time.time()//86400)-args.days
+    diagnosed = db.execute("SELECT 1 FROM sqlite_master WHERE name='diagnoses'").fetchone()
+    ordinary = ' AND NOT EXISTS (SELECT 1 FROM diagnoses WHERE turn=turns.id AND probe=1)' if diagnosed else ''
     if args.action=='rate':
         if not args.grade:
             parser.error('Give correct, incorrect or clear')
@@ -84,15 +90,17 @@ def main():
             row=db.execute('SELECT id,state FROM turns WHERE day>? ORDER BY id DESC LIMIT 1',(cutoff,)).fetchone()
             if not row or row['state']!=1:
                 parser.error('Latest submission unavailable or unfinished')
+            if diagnosed and db.execute('SELECT 1 FROM diagnoses WHERE turn=? AND probe=1',(row['id'],)).fetchone():
+                parser.error('A diagnostic probe cannot receive a rating')
             db.execute('UPDATE turns SET rating=? WHERE id=?',
                        ({'correct':1,'incorrect':0,'clear':None}[args.grade],row['id']))
         print('Latest submission rating updated.')
     else:
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='delivery'").fetchone():
             print('Revision trial · emitted / confirmed / reused',*db.execute(
-                'SELECT coalesce(sum(mode=1),0),coalesce(sum(confirmed),0),coalesce(sum(mode=2),0) FROM delivery JOIN turns ON turns.id=delivery.turn WHERE day>?',(cutoff,)).fetchone())
+                'SELECT coalesce(sum(mode=1),0),coalesce(sum(confirmed),0),coalesce(sum(mode=2),0) FROM delivery JOIN turns ON turns.id=delivery.turn WHERE day>?' + ordinary,(cutoff,)).fetchone())
         diagnostics(db,cutoff)
-        report(db.execute('SELECT * FROM turns WHERE day>?',(cutoff,)).fetchall())
+        report(db.execute('SELECT * FROM turns WHERE day>?' + ordinary,(cutoff,)).fetchall())
     db.close()
 
 

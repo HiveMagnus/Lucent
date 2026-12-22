@@ -80,3 +80,53 @@ for suffix,shape in [('', 'plain'), ('\n','lf'), ('\r\n','crlf')]:
     assert result[:3]==(question,'eligible',shape)
 for invalid in ('first\nsecond','first\rsecond', 'a'*513, None, {}):
     assert classify({'prompt':invalid},lambda _: 'unexpected')[0] is None
+
+# Acceptance checks are deliberate interventions. They cannot contribute
+# sessions, grades, costs or latency to the comparison of ordinary submissions.
+from field import PROBE, DAY
+from public_extension import extend
+from unittest.mock import patch
+baseline = summarize(db, 0)
+probes = [str(i) for i in range(100, 300) if tag(key, 'session', str(i))[0] & 1]
+assert len(probes) >= 3
+
+def check_probe(sid, tid, arm, reply):
+    envelope = dict(session_id=sid, turn_id=tid, cwd='/fixture')
+    def deliver(name, **values):
+        return process(db, key, dict(envelope, hook_event_name=name, **values), lambda _: 'reviewed', {}, t)
+    answer = deliver('UserPromptSubmit', prompt=PROBE)
+    assert bool(answer) == bool(arm)
+    marker = answer.split('Retrieval receipt: ')[-1] if answer else None
+    # The real launcher records emission after writing stdout.
+    db.execute('UPDATE diagnoses SET emitted=? WHERE turn=(SELECT max(id) FROM turns)', (arm,))
+    db.commit()
+    deliver('PostModelRequest', token_usage=dict(input_tokens=50000,cached_input_tokens=2,output_tokens=7))
+    deliver('Stop', last_assistant_message=reply(marker))
+    return marker
+
+first = check_probe(probes[0], 'probe', 1, lambda m: 'Measured ' + m + '.')
+second = check_probe(probes[1], 'probe', 1, lambda m: first)
+third = check_probe(probes[2], 'probe', 1, lambda m: m + '1')
+check_probe(ids[0], 'probe', 0, lambda m: first)
+after = summarize(db, 0)
+for group in ('stock', 'prefetch', 'revision_trial', 'decision'):
+    assert after[group] == baseline[group], group
+assert len({first, second, third}) == 3
+assert after['diagnostic_probes'] == {'stock': 1, 'prefetch': 3, 'emitted': 3, 'echoed': 1}
+assert not any(value in str(list(db.iterdump())) for value in (first, second, third, PROBE))
+t += 30 * DAY * 1000
+ask(90)
+assert db.execute('SELECT count(*) FROM diagnoses WHERE probe=1').fetchone()[0] == 0
+assert db.execute('PRAGMA foreign_key_check').fetchall() == []
+
+# Only extension facts expire at the seven-day deadline. The base snapshot
+# cannot be replaced by an expired or disabled extension.
+facts = {'lucent': ('Lucent', 'example', 'package.json', '0.5.0', '2026-12-13')}
+lookup = extend(lambda e: 'base' if e.get('prompt') == 'fixture' else None, facts, 7 * DAY)
+request = dict(hook_event_name='UserPromptSubmit', prompt='Which Lucent version?')
+with patch('public_extension.time.time', return_value=7 * DAY - 1):
+    assert 'Lucent manifest 0.5.0' in lookup(request)
+with patch('public_extension.time.time', return_value=7 * DAY):
+    assert lookup(request) is None
+    assert lookup(dict(request, prompt='fixture')) == 'base'
+print('PASS diagnostic isolation, session-bound receipts, exact echoes, 30-day expiry and seven-day scope')

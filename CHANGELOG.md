@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep Codex Memory receipt checks separate from ordinary measurements. A valid echo
+  must match the complete code issued for that session and turn.
+
 - Normalize boundary whitespace for the optional Codex Memory preview. Record fixed diagnostic categories and support a per-turn receipt check without storing messages.
 
 ## 0.6.0 - 2026-12-14
