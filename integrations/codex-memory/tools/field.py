@@ -122,7 +122,7 @@ def submit(db,key,e,cohort,turn,result,arm,now):
                (turn,2 if reuse else 1,scope,fact if scope else None,now+TTL))
     return None if reuse else result
 
-def process(db, key, e, lookup, pins, now, trace=None):
+def process(db, key, e, lookup, pins, now, trace=None, started_ns=None):
     name = e.get('hook_event_name')
     sid, tid = e.get('session_id'), e.get('turn_id')
     if name not in EVENTS or e.get('agent_id') or not all(
@@ -133,7 +133,13 @@ def process(db, key, e, lookup, pins, now, trace=None):
     pending = None if name=='SessionStart' else tag(key, 'turn', sid, tid)
     db.execute("PRAGMA foreign_keys=ON")
     db.execute("PRAGMA secure_delete=ON")
-    db.execute("BEGIN IMMEDIATE")
+    # Serialize brief submission bursts. Keep the shorter commit and
+    # error-reporting waits within the hook's three-second budget.
+    db.execute("PRAGMA busy_timeout=750")
+    try:
+        db.execute("BEGIN IMMEDIATE")
+    finally:
+        db.execute("PRAGMA busy_timeout=250")
     with db:
         schema(db)
         if name=='SessionStart':
@@ -165,6 +171,11 @@ def process(db, key, e, lookup, pins, now, trace=None):
                     (turn,client(e),HOOK_REV,READER_REV,shape,reason,attempted,fallback,int(probe)))
                 if trace is not None:
                     trace.append(turn)
+                if started_ns is not None:
+                    # Commit the delivery and its measurements together before
+                    # writing any context. A failed commit must emit nothing.
+                    db.execute('UPDATE diagnoses SET emitted=?,latency_us=? WHERE turn=?',
+                        (int(bool(output)),(time.monotonic_ns()-started_ns)//1000,turn))
                 return output
             return
         row = db.execute("SELECT id,started,expected FROM turns WHERE pending=?", (pending,)).fetchone()
@@ -234,20 +245,18 @@ def run(lookup,pins):
             raise ValueError()
         trace = []
         stage = 'process'
-        result = process(db,key,e,lookup,pins,now,trace)
+        result = process(db,key,e,lookup,pins,now,trace,start)
         stage = 'output'
         if result:
             print(json.dumps({'hookSpecificOutput':{'hookEventName':'UserPromptSubmit',
                                                     'additionalContext':result}}),flush=True)
-        if trace:
-            stage = 'metrics'
-            with db:
-                db.execute('UPDATE diagnoses SET emitted=?,latency_us=? WHERE turn=?',
-                    (int(bool(result)),(time.monotonic_ns()-start)//1000,trace[0]))
     except Exception:
         db.rollback()
         with db:
             schema(db)
+            if stage == 'output' and trace:
+                db.execute('UPDATE diagnoses SET emitted=0 WHERE turn=?',(trace[0],))
+                db.execute('UPDATE delivery SET scope=NULL,fact=NULL,expires=NULL WHERE turn=?',(trace[0],))
             db.execute("""INSERT INTO hook_errors VALUES(?,?,?,1)
                 ON CONFLICT(day,hook,category) DO UPDATE SET n=n+1""",(now//(DAY*1000),HOOK_REV,stage))
     finally:

@@ -83,6 +83,37 @@ with tempfile.TemporaryDirectory() as base:
         assert all(ex.map(lambda i:submit(ids[1],'p'+str(i)),range(12)))
     assert db.execute('select count(*) from turns').fetchone()[0]==12
     assert b'12/12' in cli()
+    # A brief competing writer must not lose a treatment. A sustained
+    # writer or reader must still fail closed within the real hook budget.
+    hook=spec['UserPromptSubmit'][0]['hooks'][0]
+    assert hook['timeout']==3
+    def locked_submit(tid):
+        event=dict(hook_event_name='UserPromptSubmit',session_id=ids[1],
+                   turn_id=tid,cwd='/fixture',prompt='Which version of Magnus does Hive pin?')
+        return subprocess.run(['/bin/sh','-c',hook['command']],input=json.dumps(event).encode(),
+                              capture_output=True,check=True,timeout=hook['timeout']).stdout
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        db.execute('BEGIN IMMEDIATE')
+        short=pool.submit(locked_submit,'brief')
+        time.sleep(.45)
+        db.rollback()
+        assert short.result()
+    for kind in ('BEGIN IMMEDIATE','BEGIN'):
+        db.execute(kind)
+        before=db.execute('select count(*) from turns').fetchone()[0]
+        try:
+            assert not locked_submit('blocked')
+        finally:
+            db.rollback()
+        assert db.execute('select count(*) from turns').fetchone()[0]==before
+    with db:
+        db.execute('''CREATE TRIGGER refuse_diagnostic BEFORE UPDATE OF emitted ON diagnoses
+                      BEGIN SELECT RAISE(ABORT, 'synthetic diagnostic failure'); END''')
+    assert not locked_submit('diagnostic')
+    assert db.execute('select count(*) from turns').fetchone()[0]==before
+    with db:
+        db.execute('DROP TRIGGER refuse_diagnostic')
+    assert locked_submit('diagnostic')
     db.close()
     for path in (folder/'data').iterdir():
         assert secret.encode() not in path.read_bytes()

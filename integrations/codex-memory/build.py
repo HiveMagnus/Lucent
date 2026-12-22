@@ -3,7 +3,7 @@ import hashlib,tarfile,gzip,io,sys
 from pathlib import Path
 folder=Path(__file__).resolve().parent
 repo=folder
-name='lucent-codex-memory-0.1.0-rc.1'
+name='lucent-codex-memory-0.1.0-rc.2'
 files=[('tools/'+f)for f in 'build_hook.py build_field.py build_extension.py public_hook.py public_extension.py field.py field_report.py end_field.py trial_review.py topic.py facts.json'.split()]+['test/'+f+'.py'for f in ['revision_trial','field_trial','public_hook']]
 sources={f:repo/f for f in files}
 sources.update({f:folder/f for f in ['trial.py','check.py','README.md','CHANGELOG.md']})
