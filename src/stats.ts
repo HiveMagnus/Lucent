@@ -52,6 +52,23 @@ export function exactMcNemar(wins: number, losses: number, alternative: 'greater
   if (alternative === 'greater') return binomialUpperTail(wins, n);
   return Math.min(1, 2 * binomialUpperTail(Math.max(wins, losses), n));
 }
+/**
+ * One-sided Fisher exact test on the 2x2 table [[a, b], [c, d]] with fixed margins: the probability of `a` or
+ * more in the first cell. `a` and `b` are the first group's events and non-events, `c` and `d` the second's.
+ */
+export function fisherExactGreater(a: number, b: number, c: number, d: number) {
+  if ([a, b, c, d].some((n) => !Number.isInteger(n) || n < 0)) throw Error('Invalid 2x2 table');
+  const row = a + b,
+    events = a + c,
+    n = row + c + d;
+  // The smallest count the margins allow: the tail is the whole distribution.
+  if (a <= Math.max(0, row - (n - events))) return 1;
+  let total = 0;
+  for (let x = a; x <= Math.min(row, events); x++)
+    if (row - x <= n - events)
+      total += Math.exp(logChoose(events, x) + logChoose(n - events, row - x) - logChoose(n, row));
+  return Math.min(1, total);
+}
 /** Wilson score interval for a binomial proportion; null without observations. */
 export function wilson(successes: number, n: number, z = 1.959963984540054) {
   if (!n) return null;

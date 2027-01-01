@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Separate a study's three conclusions. The adaptation verdict says whether the strategy helped and alone decides promotion. The new mechanism verdict tests the agent's explanation: before a held-out batch is solved the agent marks the packets its predicted failure applies to, and the unassisted baseline must fail there more often than elsewhere (one-sided Fisher exact test). Generalization is reported as untested. The belief's pre-registered test now follows the mechanism verdict. Previously a strategy that helped validated the belief and one that did not refuted it.
+- Send the unchanged baseline request a second time on every held-out batch. The repeat is a third comparator the candidate must beat, and the report counts the answers that changed between the two baseline runs.
+- Packet studies are design revision 5 (6 when profile-hosted). The worst case is 105 calls and the per-run ceiling is 112, up from 87 and 96. New journal event kinds: `mechanism_predictions`, `repeat_resolution` and `verdicts`. No table or status value changed.
+
 ## Codex Memory 0.1.0-rc.2 - 2026-12-22
 
 This opt-in Linux preview is a separate source archive. Lucent on npm stays at 0.6.0.

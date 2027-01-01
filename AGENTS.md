@@ -122,7 +122,8 @@ maintainer decision, not a refactor.
   prospective only if it lands before the answer exists; a late one is kept but never scored.
   Missing forecasts and unknown outcomes stay in the denominator; nothing is imputed.
 - Only a pre-registered test validates or refutes a belief. Reflection, evidence counts and
-  operator approval never change a belief's status.
+  operator approval never change a belief's status. A study resolves that test from its mechanism
+  verdict only: whether the candidate strategy helped decides promotion and never a belief's status.
 - Fidelity records keep digests, sizes and manifest references, never source text. Reports say that
   this is context selection, not neural attention.
 - The corpus is a pure function of its seed and never reads the clock. `src/corpus/legacy.ts`

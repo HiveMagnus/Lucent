@@ -14,8 +14,9 @@ import {
   studyCorpus,
   studyLimits,
 } from '../dist/study.js';
-import { assess, calibrationMetrics } from '../dist/engine.js';
-import { binomialUpperTail, exactMcNemar, pairedCounts, wilson } from '../dist/stats.js';
+import { assess, assessMechanism, calibrationMetrics } from '../dist/engine.js';
+import { testOutcomeOf } from '../dist/beliefs.js';
+import { binomialUpperTail, exactMcNemar, fisherExactGreater, pairedCounts, wilson } from '../dist/stats.js';
 
 const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const close = (a, b, eps = 1e-4) => assert.ok(Math.abs(a - b) < eps, a + ' != ' + b);
@@ -125,7 +126,7 @@ test('a regression loss blocks promotion even when the held-out benchmark is at 
 });
 
 /** Builds a deterministic fake model whose correctness and forecasts are chosen per arm and packet. */
-function fake({ level = 2, correct, forecast = () => 0.6, model = 'fixture' }) {
+function fake({ level = 2, correct, forecast = () => 0.6, applies = (i) => i >= 12, model = 'fixture' }) {
   const corpus = new Map(studyCorpus(defaultSeed, level).map((p) => [p.id, p]));
   const heldIndex = new Map(
     [...corpus.values()].filter((p) => p.split !== 'discovery').map((p) => [p.id, Number(p.split === 'regression') * 100 + [...corpus.values()].filter((q) => q.split === p.split).indexOf(p)]),
@@ -151,7 +152,12 @@ function fake({ level = 2, correct, forecast = () => 0.6, model = 'fixture' }) {
       else {
         const arm = label.split('-').at(-1);
         const batch = items(prompt);
-        if (label.startsWith('forecast')) {
+        if (label.startsWith('mechanism'))
+          value = batch.flatMap((item) => {
+            const a = applies(heldIndex.get(item.id), label === 'mechanism-retry' ? 1 : 0);
+            return a === undefined ? [] : [{ id: item.id, applies: a }];
+          });
+        else if (label.startsWith('forecast')) {
           const attempt = label.startsWith('forecast-retry') ? 1 : 0;
           value = batch.flatMap((item) => {
             const key = arm + '/' + item.id + '/' + attempt;
@@ -178,7 +184,7 @@ const halfAnd = (candidate) => (arm, split, i) =>
 
 test('the per-run call ceiling covers the planned worst case', () => {
   assert.ok(plannedCalls() <= studyLimits.calls);
-  assert.equal(plannedCalls(), 3 + 1 + 9 * 3 * 3 + 2);
+  assert.equal(plannedCalls(), 3 + 1 + 9 * 3 * 3 + 6 * 3 + 2);
 });
 
 test('a benchmark at ceiling is insufficient, not unsupported, and its Brier is flagged', async () => {
@@ -209,7 +215,7 @@ test('a clear candidate win passes the floor and the significance rule', async (
   assert.deepEqual(report.result.flags, []);
   assert.equal(report.result.forecasts.coverage, 1);
   assert.equal(report.eligible, true);
-  assert.equal(report.calls, 58);
+  assert.equal(report.calls, 58 + 6 + 6, 'one applicability call and one repeated solve per held-out batch');
   assert.equal(report.frozen.rule.maximumPValue, 0.05);
   assert.equal(report.frozen.difficulty.source, 'default');
   // Regression batches carry the candidate's strategy, so harm outside the target family is measurable.
@@ -229,6 +235,156 @@ test('a win above the floor that fails significance is unsupported', async () =>
   assert.equal(report.result.status, 'unsupported');
   assert.deepEqual(report.result.reasons, ['not-significant']);
   assert.equal(report.eligible, false);
+});
+
+test('Fisher exact one-sided tail', () => {
+  // Four errors among 24 packets, all inside a marked group of eight.
+  close(fisherExactGreater(4, 4, 0, 16), 70 / 10626, 1e-12);
+  close(fisherExactGreater(3, 5, 0, 16), 56 / 2024, 1e-12);
+  close(fisherExactGreater(2, 6, 1, 15), 504 / 2024, 1e-12);
+  assert.equal(fisherExactGreater(0, 8, 3, 13), 1);
+  assert.equal(fisherExactGreater(0, 0, 0, 0), 1);
+  assert.throws(() => fisherExactGreater(-1, 0, 0, 0), /Invalid/);
+});
+
+test('the repeated baseline is a third comparator and reports answers that change with nothing changed', () => {
+  const held = Array.from({ length: 24 }, (_, i) => ({ packet: 'h' + i, split: 'held-out' }));
+  const expected = [...held, ...Array.from({ length: 4 }, (_, i) => ({ packet: 'r' + i, split: 'regression' }))];
+  const rows = expected.flatMap((p, i) =>
+    ['baseline', 'generic', 'candidate'].map((arm) => ({
+      ...p,
+      arm,
+      correct: p.split === 'regression' || i < (arm === 'candidate' ? 20 : 12),
+      forecast: 0.6,
+    })),
+  );
+  const strict = { minimumAdditionalCorrect: 2, maximumRegressionLoss: 0, maximumPValue: 0.05, ceilingAccuracy: 0.95 };
+  const repeat = (solved) => held.map((p, i) => ({ packet: p.packet, correct: solved(i) }));
+  const same = assess(expected, rows, strict, repeat((i) => i < 12));
+  assert.equal(same.status, 'supported');
+  assert.equal(same.gain, 8);
+  assert.equal(same.noise.flips, 0);
+  assert.equal(same.noise.flipRate, 0);
+  close(same.significance.pValues.repeat, 1 / 256, 1e-12);
+  // The unchanged baseline solves 19 the second time: seven answers moved, and the candidate's margin is one.
+  const lucky = assess(expected, rows, strict, repeat((i) => i < 19));
+  assert.equal(lucky.status, 'unsupported');
+  assert.deepEqual(lucky.reasons, ['below-floor', 'not-significant']);
+  assert.equal(lucky.gain, 1);
+  assert.equal(lucky.noise.flips, 7);
+  close(lucky.noise.flipRate, 7 / 24);
+  assert.equal(lucky.significance.pValues.repeat, 0.5);
+  close(lucky.significance.pValues.baseline, 1 / 256, 1e-12);
+  // A missing, absent or duplicated repeat outcome cannot promote.
+  assert.equal(assess(expected, rows, strict, repeat((i) => (i ? i < 12 : null))).status, 'insufficient');
+  assert.equal(assess(expected, rows, strict, []).status, 'insufficient');
+  assert.equal(assess(expected, rows, strict, [...repeat((i) => i < 12), { packet: 'h0', correct: true }]).status, 'insufficient');
+  // A design without a repeat keeps the earlier rule.
+  const without = assess(expected, rows, strict);
+  assert.equal(without.status, 'supported');
+  assert.equal(without.noise, null);
+  assert.equal(without.significance.pValues.repeat, undefined);
+});
+
+test('the mechanism verdict tests where the unassisted baseline fails, not whether the strategy helped', () => {
+  const rule = { maximumPValue: 0.05, minimumGroup: 4, ceilingAccuracy: 0.95 };
+  const mechanism = (applies, wrong, candidate = () => true) =>
+    assessMechanism(
+      Array.from({ length: 24 }, (_, i) => ({ packet: 'h' + i, applies: applies(i), baseline: !wrong(i), candidate: candidate(i) })),
+      rule,
+    );
+  const located = mechanism((i) => i >= 16, (i) => i >= 16);
+  assert.equal(located.status, 'supported');
+  assert.deepEqual(located.applies, { packets: 8, baselineErrors: 8, repairs: 8 });
+  assert.deepEqual(located.other, { packets: 16, baselineErrors: 0, repairs: 0 });
+  assert.deepEqual(located.predictions, { assigned: 24, committed: 24 });
+  // The same verdict when the strategy repairs nothing: the explanation does not depend on the adaptation.
+  assert.equal(mechanism((i) => i >= 16, (i) => i >= 16, () => false).status, 'supported');
+  const elsewhere = mechanism((i) => i < 8, (i) => i >= 16);
+  assert.equal(elsewhere.status, 'unsupported');
+  assert.deepEqual(elsewhere.reasons, ['wrong-direction']);
+  const weak = mechanism((i) => i >= 16, (i) => [0, 16, 17].includes(i));
+  assert.equal(weak.status, 'inconclusive');
+  assert.deepEqual(weak.reasons, ['not-significant']);
+  close(weak.pValue, 504 / 2024, 1e-12);
+  assert.deepEqual(mechanism((i) => i < 2, (i) => i >= 16).reasons, ['group-too-small']);
+  assert.deepEqual(mechanism(() => true, (i) => i >= 16).reasons, ['group-too-small']);
+  assert.deepEqual(mechanism((i) => (i ? i >= 16 : null), (i) => i >= 16).reasons, ['incomplete']);
+  assert.deepEqual(mechanism((i) => i >= 16, (i) => i === 23).reasons, ['ceiling']);
+  assert.equal(mechanism((i) => i >= 16, (i) => i === 23).status, 'inconclusive');
+  assert.equal(assessMechanism([], rule).status, 'inconclusive');
+  assert.deepEqual([testOutcomeOf('supported'), testOutcomeOf('unsupported'), testOutcomeOf('inconclusive'), testOutcomeOf('untested')], [
+    'passed',
+    'failed',
+    'inconclusive',
+    'inconclusive',
+  ]);
+});
+
+test('a strategy can win while its explanation is refuted, and lose while its explanation holds', async () => {
+  // The candidate repairs eight packets, but the agent said its failure applies to the packets the baseline solves.
+  const f = fake({ correct: halfAnd((i) => i < 20), applies: (i) => i < 12 });
+  const won = await study(f);
+  assert.deepEqual(won.verdicts, { adaptation: 'supported', mechanism: 'unsupported', generalization: 'untested' });
+  assert.equal(won.eligible, true, 'promotion rests on the adaptation verdict alone');
+  assert.equal(testOutcomeOf(won.verdicts.mechanism), 'failed');
+  assert.deepEqual(won.mechanism.reasons, ['wrong-direction']);
+  const verdicts = f.records.filter((r) => r.kind === 'verdicts');
+  assert.equal(verdicts.length, 1);
+  assert.equal(verdicts[0].data.adaptation, 'supported');
+  assert.equal(verdicts[0].data.mechanism.status, 'unsupported');
+  assert.equal(verdicts[0].data.generalization, 'untested');
+  // The strategy changes nothing, but the baseline fails exactly where the agent said it would.
+  const lost = await study(fake({ correct: halfAnd((i) => i < 12) }));
+  assert.deepEqual(lost.verdicts, { adaptation: 'unsupported', mechanism: 'supported', generalization: 'untested' });
+  assert.equal(lost.eligible, false);
+  assert.equal(testOutcomeOf(lost.verdicts.mechanism), 'passed');
+  const both = await study(fake({ correct: halfAnd((i) => i < 20) }));
+  assert.deepEqual(both.verdicts, { adaptation: 'supported', mechanism: 'supported', generalization: 'untested' });
+  assert.deepEqual(both.mechanism.applies, { packets: 12, baselineErrors: 12, repairs: 8 });
+});
+
+test('applicability predictions are committed before any solve, retried once, and a missing one decides nothing', async () => {
+  // Packet 0 is never answered; packet 1 has an extra key and recovers on the strict retry.
+  const applies = (i, attempt) => (i === 0 ? undefined : i === 1 && !attempt ? undefined : i >= 12);
+  const f = fake({ correct: halfAnd((i) => i < 20), applies });
+  const report = await study(f);
+  const labels = f.labels();
+  assert.equal(labels.filter((l) => l === 'mechanism').length, 6);
+  assert.equal(labels.filter((l) => l === 'mechanism-retry').length, 1);
+  const first = labels.indexOf('mechanism');
+  assert.deepEqual(labels.slice(first, first + 3), ['mechanism', 'mechanism-retry', 'forecast-baseline']);
+  const stated = f.records.filter((r) => r.kind === 'mechanism_predictions');
+  assert.equal(stated.length, 6);
+  assert.equal(stated[0].data.attempts, 2);
+  assert.equal(stated[0].data.missing.length, 1);
+  assert.deepEqual(stated[0].data.commitments.map((c) => c.applies), [null, false, false, false]);
+  for (const r of stated) {
+    const at = f.records.indexOf(r);
+    const solve = f.records.findIndex((x) => x.kind === 'request' && x.data.batch === r.data.batch && x.data.label.startsWith('solve-'));
+    assert.ok(at < solve, 'committed before the first solve request of its batch');
+  }
+  assert.equal(report.verdicts.mechanism, 'inconclusive');
+  assert.deepEqual(report.mechanism.reasons, ['incomplete']);
+  assert.deepEqual(report.mechanism.predictions, { assigned: 24, committed: 23 });
+  assert.equal(report.verdicts.adaptation, 'supported', 'the adaptation verdict does not wait for the explanation');
+});
+
+test('a study repeats the unchanged baseline on held-out packets and a lucky second run blocks promotion', async () => {
+  const correct = (arm, split, i) => split === 'regression' || i < (arm === 'candidate' ? 20 : arm === 'repeat' ? 19 : 12);
+  const f = fake({ correct });
+  const report = await study(f);
+  const labels = f.labels();
+  assert.equal(labels.filter((l) => l === 'solve-repeat').length, 6, 'held-out batches only');
+  assert.ok(!labels.some((l) => l.startsWith('forecast') && l.endsWith('repeat')), 'the repeat makes no forecast');
+  assert.equal(f.records.filter((r) => r.kind === 'repeat_resolution').length, 24);
+  assert.equal(report.result.forecasts.assigned, 108, 'repeat outcomes stay out of the forecast denominator');
+  assert.equal(report.result.noise.flips, 7);
+  assert.equal(report.result.gain, 1);
+  assert.equal(report.verdicts.adaptation, 'unsupported');
+  assert.equal(report.eligible, false);
+  assert.equal(report.frozen.designRevision, 5);
+  assert.equal(report.frozen.repeat.split, 'held-out');
 });
 
 test('a single regression loss on the unrelated family blocks a significant win', async () => {
@@ -265,7 +421,7 @@ test('a missing forecast is retried once with a strict schema, then stays missin
   assert.equal(report.result.forecasts.resolved, 107);
   assert.equal(report.result.status, 'supported');
   assert.equal(report.eligible, false, 'promotion requires complete forecasts');
-  assert.equal(report.calls, 59);
+  assert.equal(report.calls, 59 + 6 + 6);
 });
 
 test('calibration runs the baseline on a separate seed and picks the level in the 50–75% band', async () => {

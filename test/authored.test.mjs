@@ -126,6 +126,11 @@ test('host authority locks the exact candidate before release and never substitu
   const position = (k) => records.findIndex((r) => r.kind === k);
   assert.ok(position('analysis_lock') > 0 && position('analysis_lock') < position('sealed_result'));
   assert.ok(position('reveal') > position('sealed_result') && position('reveal') < position('resolution'));
+  // The repeated baseline outcomes are sealed too; the applicability predictions carry no outcome and stay open.
+  assert.ok(position('reveal') < position('repeat_resolution'));
+  assert.ok(position('mechanism_predictions') < position('reveal'));
+  assert.equal(records.filter((r) => r.kind === 'sealed_result' && r.data.arm === 'repeat').length, 24);
   assert.equal(report.frozen.rule.maximumPValue, authority.alpha);
+  assert.equal(report.frozen.mechanism.rule.maximumPValue, authority.alpha);
   assert.notEqual(report.frozen.seed, defaultSeed);
 });

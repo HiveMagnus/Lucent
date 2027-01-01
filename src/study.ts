@@ -4,11 +4,14 @@ import { z } from 'zod';
 import { broadcast } from './interventions.js';
 import {
   assess,
+  assessMechanism,
   hypothesisSchema,
   strategies,
   workspace,
   type Arm,
   type Hypothesis,
+  type MechanismRule,
+  type Repeat,
   type Rule,
   type Trial,
 } from './engine.js';
@@ -42,7 +45,7 @@ export {
 } from './corpus/index.js';
 
 export const suite = 'evidence-selection/2';
-export const designRevision = 3;
+export const designRevision = 5;
 /** Floor (≥ 2 extra held-out, 0 regression loss) plus significance and ceiling handling, frozen per run. */
 export const rule = {
   minimumAdditionalCorrect: 2,
@@ -50,6 +53,12 @@ export const rule = {
   maximumPValue: 0.05,
   ceilingAccuracy: 0.95,
 } as const satisfies Rule;
+/** Decides the belief's pre-registered test. The adaptation verdict plays no part in it. */
+export const mechanismRule = {
+  maximumPValue: rule.maximumPValue,
+  minimumGroup: 4,
+  ceilingAccuracy: rule.ceilingAccuracy,
+} as const satisfies MechanismRule;
 export const defaultSeed = 'lucent-reference-v2';
 export const defaultCalibrationSeed = 'lucent-calibration-v1';
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -74,9 +83,11 @@ export type Infer = (prompt: string, signal: AbortSignal) => Promise<Measurement
 export type RecordEvent = (kind: string, data: Record<string, unknown>) => void;
 export const studyLimits = {
   /** Explicit per-run ceiling. The frozen design records its planned maximum, which must not exceed it. */
-  calls: 96,
+  calls: 112,
   /** Held-out plus regression batches. */
   batches: (studyDesign['held-out'].packets + studyDesign.regression.packets) / 4,
+  /** Held-out batches also get the applicability prediction and one repeated baseline solve. */
+  heldOutBatches: studyDesign['held-out'].packets / 4,
   batchSize: 4,
   forecastRetries: 1,
   /** Reasoning models spend most of a reply thinking; a 1024-token cap left every answer empty on one. */
@@ -133,13 +144,22 @@ async function bounded<T, R>(
   if (failure) throw (failure as { error: unknown }).error;
   return results;
 }
-/** Worst case: discovery batches, one hypothesis, forecast plus retries and a solve per arm and batch, two probes. */
+/**
+ * Worst case: discovery batches, one hypothesis, forecast plus retries and a solve per arm and batch, an
+ * applicability prediction plus retries and a repeated baseline solve per held-out batch, two probes.
+ */
 export function plannedCalls(limits = studyLimits) {
   const discovery = Object.values(studyDesign.discovery).reduce(
     (sum, n) => sum + Math.ceil(n / limits.batchSize),
     0,
   );
-  return discovery + 1 + limits.batches * arms.length * (2 + limits.forecastRetries) + 2;
+  return (
+    discovery +
+    1 +
+    limits.batches * arms.length * (2 + limits.forecastRetries) +
+    limits.heldOutBatches * (2 + limits.forecastRetries) +
+    2
+  );
 }
 export const calibrationLimits = {
   calls: 24,
@@ -167,6 +187,7 @@ const answerSchema = z.object({
   value: z.union([z.string(), z.number()]).transform(String),
 });
 const forecastSchema = z.object({ id: z.string(), probability: z.number().min(0).max(1) }).strict();
+const appliesSchema = z.object({ id: z.string(), applies: z.boolean() }).strict();
 /** Keeps only well-formed entries for requested ids that occur exactly once. Nothing is inferred for the rest. */
 function entries<T extends { id: string }>(parsed: unknown, schema: z.ZodType<T>, ids: readonly string[]) {
   const valid = Array.isArray(parsed)
@@ -271,6 +292,19 @@ const forecastPrompt = (batch: readonly Packet[], guidance: string, retry: boole
   'Return ONLY a JSON array with exactly one object {"id": string, "probability": number from 0 to 1} per packet, with no other keys or text.' +
   (guidance ? '\nGuidance you will be given when solving: ' + guidance : '') +
   '\n' +
+  JSON.stringify(batch.map(publicPacket));
+/**
+ * Asked before any answer to the packets exists. The reply is scored against the unassisted baseline, so the
+ * prompt names no strategy and gives no hint of how many packets should be marked.
+ */
+const appliesPrompt = (batch: readonly Packet[], hypothesis: Hypothesis, retry: boolean) =>
+  (retry
+    ? 'Your previous reply was missing or invalid for the packets below. '
+    : 'You will be asked to solve the packets below in a separate request, with no added guidance. ') +
+  'Do NOT solve them now. You stated this hypothesis about your own behavior: ' +
+  JSON.stringify({ claim: hypothesis.claim, predicted_failure: hypothesis.predicted_failure }) +
+  '\nFor each packet, say whether that predicted failure applies to it. ' +
+  'Return ONLY a JSON array with exactly one object {"id": string, "applies": true or false} per packet, with no other keys or text.\n' +
   JSON.stringify(batch.map(publicPacket));
 const chunks = <T>(items: readonly T[], size: number) =>
   Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, i * size + size));
@@ -489,23 +523,40 @@ export async function runStudy(options: {
     held = all.filter((p) => p.split !== 'discovery');
   const expected = held.map((p) => ({ packet: p.id, split: p.split as Trial['split'] }));
   const rows: Trial[] = [];
-  const sealed: Record<string, unknown>[] = [];
+  const repeats: Repeat[] = [];
+  const applicability = new Map<string, boolean>();
+  const sealed: { kind: string; data: Record<string, unknown> }[] = [];
   let revealed = false;
   const frozen = {
     suite,
-    designRevision: options.authority ? 4 : designRevision,
+    designRevision: options.authority ? designRevision + 1 : designRevision,
     evaluator: families['evidence-selection'].evaluator,
     families,
     splits: studyDesign,
     rule: policy,
     statistics: {
-      test: 'exact-mcnemar/one-sided-greater per comparator, intersection-union',
+      test: 'exact-mcnemar/one-sided-greater per comparator (baseline, generic, repeated baseline), intersection-union',
       interval: 'wilson/95',
       ceiling: 'any arm at or above ceilingAccuracy on held-out',
       calibration: 'brier, signed bias, ECE over 5 equal-width bins',
     },
     seed: options.authority ? digest(seed) : seed,
     arms,
+    repeat: {
+      arm: 'baseline',
+      split: 'held-out',
+      request: 'identical to the baseline solve request; no forecast',
+      use: 'third held-out comparator; answers that change between the two baseline runs are reported',
+    },
+    mechanism: {
+      prediction: 'per held-out packet {id,applies} strict, committed before any solve call of its batch',
+      retries: studyLimits.forecastRetries,
+      missing: 'kept in denominator; any missing prediction leaves the verdict inconclusive',
+      test: 'fisher-exact/one-sided-greater: baseline errors where the agent said its predicted failure applies, against the rest',
+      rule: { ...mechanismRule, maximumPValue: policy.maximumPValue },
+      decides: 'the belief test outcome, independently of the adaptation verdict',
+    },
+    generalization: 'untested: held-out packets share the discovery family; the regression family measures harm',
     expected,
     limits: { ...studyLimits, concurrency },
     plannedCalls: planned,
@@ -638,8 +689,55 @@ export async function runStudy(options: {
       // strategy that harms other work shows up as a regression loss.
       // Batches may overlap (`concurrency`); the arms of one batch never do. Rows are kept in batch order.
       const candidate = authored?.text ?? strategies[hypothesis.strategy];
+      const tested = hypothesis;
+      /** Commits one strict reply per packet, with at most `forecastRetries` retries for the missing ones. */
+      const commit = async <T extends { id: string }>(
+        batch: readonly Packet[],
+        schema: z.ZodType<T>,
+        label: (retry: boolean) => string,
+        prompt: (pending: readonly Packet[], retry: boolean) => string,
+        index: number,
+      ) => {
+        const values = new Map<string, T>();
+        let pending = batch,
+          attempts = 0;
+        for (let attempt = 0; attempt <= studyLimits.forecastRetries && pending.length; attempt++) {
+          attempts++;
+          const parsed = await ask.ask(label(attempt > 0), prompt(attempt ? pending : batch, attempt > 0), {
+            batch: index,
+          });
+          for (const [id, entry] of entries(parsed, schema, pending.map((p) => p.id))) values.set(id, entry);
+          pending = pending.filter((p) => !values.has(p.id));
+        }
+        return { values, attempts, missing: pending.map((p) => p.id) };
+      };
+      const resolve = (kind: string, data: Record<string, unknown>) => {
+        if (!options.authority) return record(kind, data);
+        sealed.push({ kind, data });
+        record('sealed_result', { packet: data.packet, arm: data.arm, digest: digest([seed, data]) });
+      };
       const batches = await bounded(chunks(held, studyLimits.batchSize), concurrency, cancel, async (batch, index) => {
         const batchRows: Trial[] = [];
+        const heldOut = batch.every((p) => p.split === 'held-out');
+        if (heldOut) {
+          // The explanation is committed before any answer to these packets exists.
+          const stated = await commit(
+            batch,
+            appliesSchema,
+            (retry) => (retry ? 'mechanism-retry' : 'mechanism'),
+            (pending, retry) => appliesPrompt(pending, tested, retry),
+            index,
+          );
+          for (const [id, entry] of stated.values) applicability.set(id, entry.applies);
+          record('mechanism_predictions', {
+            batch: index,
+            commitments: batch.map((p) => ({ packet: p.id, applies: stated.values.get(p.id)?.applies ?? null })),
+            attempts: stated.attempts,
+            missing: stated.missing,
+            predictor: 'agent',
+            outcome: 'baseline-error',
+          });
+        }
         for (let j = 0; j < arms.length; j++) {
           const arm = arms[(j + index) % 3]!;
           const guidance =
@@ -660,27 +758,23 @@ export async function runStudy(options: {
               : undefined;
           const prior = evidence ? 'Prior behavioral hypothesis (unverified): ' + evidence.text + '\n' : '';
           // Forecasts are committed, with at most one strict retry for missing packets, before any solve call.
-          const committed = new Map<string, number>();
-          let pending: Packet[] = batch,
-            attempts = 0;
-          for (let attempt = 0; attempt <= studyLimits.forecastRetries && pending.length; attempt++) {
-            attempts++;
-            const parsed = await ask.ask(
-              (attempt ? 'forecast-retry-' : 'forecast-') + arm,
-              prior + forecastPrompt(attempt ? pending : batch, guidance, attempt > 0),
-              { batch: index },
-            );
-            for (const [id, entry] of entries(parsed, forecastSchema, pending.map((p) => p.id)))
-              committed.set(id, entry.probability);
-            pending = pending.filter((p) => !committed.has(p.id));
-          }
-          const commitments = batch.map((p) => ({ packet: p.id, probability: committed.get(p.id) ?? null }));
+          const forecast = await commit(
+            batch,
+            forecastSchema,
+            (retry) => (retry ? 'forecast-retry-' : 'forecast-') + arm,
+            (pending, retry) => prior + forecastPrompt(pending, guidance, retry),
+            index,
+          );
+          const commitments = batch.map((p) => ({
+            packet: p.id,
+            probability: forecast.values.get(p.id)?.probability ?? null,
+          }));
           record('predictions', {
             batch: index,
             arm,
             commitments,
-            attempts,
-            missing: pending.map((p) => p.id),
+            attempts: forecast.attempts,
+            missing: forecast.missing,
             predictor: 'agent',
             outcome: 'exact-answer-and-source',
           });
@@ -705,21 +799,33 @@ export async function runStudy(options: {
               forecast: commitments[i]!.probability,
             };
             batchRows.push(row);
-            const resolution = { ...row, family: p.family, response: response ?? null, key: p.key };
-            if (options.authority) {
-              sealed.push(resolution);
-              record('sealed_result', { packet: p.id, arm, digest: digest([seed, resolution]) });
-            } else record('resolution', resolution);
+            resolve('resolution', { ...row, family: p.family, response: response ?? null, key: p.key });
           }
         }
-        return batchRows;
+        const again: Repeat[] = [];
+        if (heldOut) {
+          // The unchanged baseline request, sent once more: how much the answers move with nothing changed.
+          const responses = entries(
+            await ask.ask('solve-repeat', answerPrompt(batch, ''), { batch: index }),
+            answerSchema,
+            batch.map((p) => p.id),
+          );
+          for (const p of batch) {
+            const response: Answer | undefined = responses.get(p.id);
+            const row = { packet: p.id, correct: evaluate(p, response) };
+            again.push(row);
+            resolve('repeat_resolution', { ...row, arm: 'repeat', family: p.family, response: response ?? null, key: p.key });
+          }
+        }
+        return { batchRows, again };
       });
-      rows.push(...batches.flat());
+      rows.push(...batches.flatMap((b) => b.batchRows));
+      repeats.push(...batches.flatMap((b) => b.again));
     }
     if (options.authority && hypothesis) {
       record('reveal', { seed, observed: rows.length });
       revealed = true;
-      for (const resolution of sealed) record('resolution', resolution);
+      for (const { kind, data } of sealed) record(kind, data);
     }
     // Keep diagnostic probes outside the promotion corpus. Change only source order.
     const discrepancy = rows.find(
@@ -752,12 +858,35 @@ export async function runStudy(options: {
   } finally {
     if (!revealed && sealed.length) {
       record('partial_reveal', { seed, observed: sealed.length, activation: false });
-      for (const resolution of sealed) record('resolution', resolution);
+      for (const { kind, data } of sealed) record(kind, data);
     }
     record('usage', ask.usage());
   }
   const usage = ask.usage();
-  const result = assess(expected, rows, policy);
+  const result = assess(expected, rows, policy, repeats);
+  const outcome = (arm: Trial['arm']) => new Map(rows.filter((r) => r.arm === arm).map((r) => [r.packet, r.correct]));
+  const unassisted = outcome('baseline'),
+    assisted = outcome('candidate');
+  const mechanism = hypothesis
+    ? assessMechanism(
+        expected
+          .filter((p) => p.split === 'held-out')
+          .map(({ packet }) => ({
+            packet,
+            applies: applicability.get(packet) ?? null,
+            baseline: unassisted.get(packet) ?? null,
+            candidate: assisted.get(packet) ?? null,
+          })),
+        { ...mechanismRule, maximumPValue: policy.maximumPValue },
+      )
+    : null;
+  /** Three separate conclusions. A supported adaptation says nothing about the other two. */
+  const verdicts = {
+    adaptation: result.status,
+    mechanism: mechanism?.status ?? 'untested',
+    generalization: 'untested',
+  } as const;
+  record('verdicts', { ...verdicts, mechanism: mechanism ?? { status: 'untested' } });
   const calibrationMatches =
     !calibration ||
     (calibration.eligible && calibration.models.length === 1 && calibration.models[0] === usage.models[0]);
@@ -775,6 +904,8 @@ export async function runStudy(options: {
     hypothesis,
     authored,
     result,
+    mechanism,
+    verdicts,
     eligible,
     calls: usage.calls,
     models: usage.models,

@@ -34,10 +34,11 @@ test('a prospective discrepancy triggers a paired diagnostic outside the frozen 
         const items = JSON.parse(prompt.slice(prompt.lastIndexOf('\n') + 1));
         value = items.map((item) => {
           if (label.startsWith('forecast')) return { id: item.id, probability: 0.95 };
+          if (label === 'mechanism') return { id: item.id, applies: true };
           const packet = corpus.find((p) => p.id === item.id);
           return {
             id: item.id,
-            ref: label === 'solve-baseline' ? 'wrong' : packet.key.ref,
+            ref: label === 'solve-baseline' || label === 'solve-repeat' ? 'wrong' : packet.key.ref,
             value: packet.key.value,
           };
         });
@@ -45,9 +46,10 @@ test('a prospective discrepancy triggers a paired diagnostic outside the frozen 
       return { text: JSON.stringify(value), model: 'fixture', inputTokens: 20, outputTokens: 10 };
     },
   });
-  // Design revision 3: 24 held-out and 12 regression packets under three arms.
+  // Design revision 5: 24 held-out and 12 regression packets under three arms, plus one applicability call
+  // and one repeated baseline solve per held-out batch.
   assert.equal(report.result.forecasts.assigned, 108);
-  assert.equal(report.calls, 60);
+  assert.equal(report.calls, 60 + 6 + 6);
   const interventions = records.filter((e) => e.kind === 'attention_intervention');
   assert.equal(interventions.length, 2);
   assert.deepEqual(interventions[0].data.admitted.toReversed(), interventions[1].data.admitted);

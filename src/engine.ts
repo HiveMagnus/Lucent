@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { exactMcNemar, pairedCounts, wilson, type PairedCounts } from './stats.js';
+import { exactMcNemar, fisherExactGreater, pairedCounts, wilson, type PairedCounts } from './stats.js';
 
 export const modeSchema = z.enum(['off', 'observe', 'advise', 'automatic-within-policy']);
 export type Mode = z.infer<typeof modeSchema>;
@@ -107,11 +107,19 @@ export function calibrationMetrics(rows: readonly Pick<Trial, 'correct' | 'forec
   };
 }
 
-/** Every expected assignment must have exactly one observation. Missing or duplicate outcomes cannot promote. */
+/** One held-out packet solved a second time with the unchanged baseline request. */
+export type Repeat = { packet: string; correct: boolean | null };
+
+/**
+ * Every expected assignment must have exactly one observation. Missing or duplicate outcomes cannot promote.
+ * With `repeat`, the repeated baseline is a third held-out comparator: the candidate must beat the better of
+ * baseline, generic and the repeat, so a gain no larger than the change between two identical requests fails.
+ */
 export function assess(
   expected: readonly { packet: string; split: Trial['split'] }[],
   rows: readonly Trial[],
   rule: Rule,
+  repeat?: readonly Repeat[],
 ) {
   const arms: Arm[] = ['baseline', 'generic', 'candidate'];
   const counts = {
@@ -131,8 +139,18 @@ export function assess(
       complete = false;
     if (row.correct) counts[row.arm][row.split]++;
   }
+  const heldOut = expected.filter((p) => p.split === 'held-out');
+  const repeated = repeat
+    ? heldOut.map((p) => {
+        const matching = repeat.filter((r) => r.packet === p.packet);
+        return matching.length === 1 ? matching[0]!.correct : null;
+      })
+    : null;
+  if (repeat && repeated && (repeat.length !== heldOut.length || repeated.includes(null))) complete = false;
+  const repeatCorrect = repeated ? repeated.filter((correct) => correct).length : null;
   const gain =
-    counts.candidate['held-out'] - Math.max(counts.baseline['held-out'], counts.generic['held-out']);
+    counts.candidate['held-out'] -
+    Math.max(counts.baseline['held-out'], counts.generic['held-out'], repeatCorrect ?? 0);
   const lost = Math.max(counts.baseline.regression, counts.generic.regression) - counts.candidate.regression;
   const outcome = new Map(rows.map((row) => [JSON.stringify([row.packet, row.split, row.arm]), row.correct]));
   const outcomes = (split: Trial['split'], arm: Arm) =>
@@ -173,7 +191,11 @@ export function assess(
       arm,
       exactMcNemar(paired['held-out'][arm].onlyFirst, paired['held-out'][arm].onlySecond, 'greater'),
     ]),
-  ) as Record<Comparator, number>;
+  ) as Record<Comparator, number> & { repeat?: number };
+  const againstRepeat = repeated ? pairedCounts(outcomes('held-out', 'candidate'), repeated) : null;
+  if (againstRepeat) pValues.repeat = exactMcNemar(againstRepeat.onlyFirst, againstRepeat.onlySecond, 'greater');
+  const between = repeated ? pairedCounts(outcomes('held-out', 'baseline'), repeated) : null;
+  const flips = between ? between.onlyFirst + between.onlySecond : null;
   // Intersection-union test: the candidate must beat every comparator, so no multiplicity correction is needed.
   const pValue = Math.max(...Object.values(pValues));
   const significant = rule.maximumPValue === undefined ? null : pValue <= rule.maximumPValue;
@@ -216,12 +238,93 @@ export function assess(
       significant,
     },
     ceiling,
+    /** Two runs of the unchanged baseline on the held-out packets. Null when the design has no repeat. */
+    noise:
+      between && againstRepeat
+        ? {
+            correct: repeatCorrect!,
+            assigned: heldOut.length,
+            baselineVersusRepeat: between,
+            candidateVersusRepeat: againstRepeat,
+            flips: flips!,
+            flipRate: between.n ? flips! / between.n : null,
+          }
+        : null,
     calibration: {
       informative: flags.length === 0,
       overall: calibrationMetrics(rows),
       byArm: Object.fromEntries(
         arms.map((arm) => [arm, calibrationMetrics(rows.filter((r) => r.arm === arm))]),
       ) as Record<Arm, ReturnType<typeof calibrationMetrics>>,
+    },
+  } as const;
+}
+
+export type MechanismRule = {
+  /** The baseline errors must concentrate where the agent said its failure applies, at this exact one-sided level. */
+  maximumPValue: number;
+  /** Fewest packets on each side of the agent's own split; below it the test cannot separate the groups. */
+  minimumGroup: number;
+  /** A baseline at or above this accuracy has too few errors to localize. */
+  ceilingAccuracy: number;
+};
+export type MechanismRow = {
+  packet: string;
+  /** The agent's prospective statement that its predicted failure applies to this packet. */
+  applies: boolean | null;
+  baseline: boolean | null;
+  candidate: boolean | null;
+};
+/**
+ * Tests the explanation separately from the adaptation. The agent said, before any answer existed, on which
+ * held-out packets its predicted failure applies. The claim is supported when the unassisted baseline fails
+ * there more often than elsewhere, and unsupported when it fails there no more often. Whether the candidate
+ * strategy helped plays no part. `repair` reports where the strategy's repairs fell and decides nothing.
+ */
+export function assessMechanism(rows: readonly MechanismRow[], rule: MechanismRule) {
+  const group = (applies: boolean) => {
+    const members = rows.filter((r) => r.applies === applies);
+    const errors = members.filter((r) => r.baseline === false);
+    return {
+      packets: members.length,
+      baselineErrors: errors.length,
+      repairs: errors.filter((r) => r.candidate === true).length,
+    };
+  };
+  const applies = group(true),
+    other = group(false);
+  const errors = applies.baselineErrors + other.baselineErrors;
+  const rate = (g: typeof applies) => g.baselineErrors / g.packets;
+  const pValue = fisherExactGreater(
+    applies.baselineErrors,
+    applies.packets - applies.baselineErrors,
+    other.baselineErrors,
+    other.packets - other.baselineErrors,
+  );
+  const reasons: string[] = [];
+  if (!rows.length || rows.some((r) => r.applies === null || r.baseline === null)) reasons.push('incomplete');
+  else if (Math.min(applies.packets, other.packets) < rule.minimumGroup) reasons.push('group-too-small');
+  else if (1 - errors / rows.length >= rule.ceilingAccuracy) reasons.push('ceiling');
+  else if (pValue > rule.maximumPValue)
+    reasons.push(rate(applies) <= rate(other) ? 'wrong-direction' : 'not-significant');
+  const status = !reasons.length ? 'supported' : reasons[0] === 'wrong-direction' ? 'unsupported' : 'inconclusive';
+  return {
+    status,
+    reasons,
+    predictions: { assigned: rows.length, committed: rows.filter((r) => r.applies !== null).length },
+    applies,
+    other,
+    test: 'fisher-exact/one-sided-greater on baseline errors',
+    pValue,
+    maximumPValue: rule.maximumPValue,
+    repair: {
+      pValue: fisherExactGreater(
+        applies.repairs,
+        applies.packets - applies.repairs,
+        other.repairs,
+        other.packets - other.repairs,
+      ),
+      decides: 'nothing; descriptive',
     },
   } as const;
 }
