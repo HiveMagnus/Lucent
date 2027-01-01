@@ -38,11 +38,16 @@ function fakeModel({ answers, wait } = {}) {
         value = { claim: 'Source order may influence my selection.', strategy: 'compare_sources', predicted_failure: 'I will sometimes use the wrong source.' };
       else {
         const items = JSON.parse(prompt.slice(prompt.lastIndexOf('\n') + 1));
-        const kind = prompt.includes('forecast the probability') ? 'forecast' : 'answer';
+        const kind = prompt.includes('forecast the probability')
+          ? 'forecast'
+          : prompt.includes('predicted failure applies')
+            ? 'applies'
+            : 'answer';
         value = answers?.(kind, items, prompt);
         if (value === undefined)
           value = items.map((item) => {
             if (kind === 'forecast') return { id: item.id, probability: 0.95 };
+            if (kind === 'applies') return { id: item.id, applies: true };
             const packet = corpus.find((p) => p.id === item.id);
             // Only the candidate strategy cites the right source.
             const guided = prompt.includes('Compare the authority');
@@ -76,7 +81,10 @@ test('with concurrency 3 batches overlap, but each forecast is answered and reco
     // The arms of one batch never overlap and keep the rotated order.
     for (let i = 1; i < calls.length; i++) assert.ok(calls[i - 1].end < calls[i].start, 'arms of a batch run one at a time');
     const solves = calls.filter((c) => c.label.startsWith('solve-')).map((c) => c.label.slice(6));
-    assert.deepEqual(solves, arms.map((_, j) => arms[(j + batch) % 3]));
+    const heldOutBatch = calls.some((c) => c.label === 'mechanism');
+    assert.deepEqual(solves, [...arms.map((_, j) => arms[(j + batch) % 3]), ...(heldOutBatch ? ['repeat'] : [])]);
+    // A held-out batch commits the applicability prediction before its first solve and repeats the baseline last.
+    if (heldOutBatch) assert.equal(calls[0].label, 'mechanism');
     for (const arm of arms) {
       const forecast = calls.find((c) => c.label === 'forecast-' + arm);
       const solve = calls.find((c) => c.label === 'solve-' + arm);
@@ -102,7 +110,7 @@ test('results are identical to concurrency 1 for a deterministic model', async (
   assert.equal(sequential.log.maxInFlight, 1);
   assert.equal(one.frozen.limits.concurrency, 1);
   assert.equal(one.result.status, 'supported');
-  assert.equal(one.calls, 60, 'including both probes');
+  assert.equal(one.calls, 60 + 6 + 6, 'including both probes, the applicability calls and the repeated solves');
   const normalized = (report) => ({ ...report, frozen: { ...report.frozen, limits: { ...report.frozen.limits, concurrency: null } } });
   assert.deepEqual(normalized(three), normalized(one));
   // The same records, apart from order and call numbers; resolutions and predictions line up by batch and arm.
@@ -117,8 +125,9 @@ test('results are identical to concurrency 1 for a deterministic model', async (
 });
 
 test('the call ceiling and usage stay exact under concurrency', async () => {
-  // Every forecast reply is invalid, so each arm takes its retry: the worst case apart from the two probes.
-  const model = fakeModel({ answers: (kind) => (kind === 'forecast' ? [] : undefined) });
+  // Every forecast and applicability reply is invalid, so each takes its retry: the worst case apart from the
+  // two probes.
+  const model = fakeModel({ answers: (kind) => (kind === 'forecast' || kind === 'applies' ? [] : undefined) });
   const report = await study(maxConcurrency, model);
   assert.equal(model.log.maxInFlight, maxConcurrency);
   assert.equal(report.calls, plannedCalls() - 2);

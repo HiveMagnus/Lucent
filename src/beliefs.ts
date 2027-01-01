@@ -64,6 +64,13 @@ export function statusOf(current: BeliefStatus, tests: readonly BeliefTest[]): B
   return 'proposed';
 }
 
+/**
+ * A belief is an explanation, so only a study's mechanism verdict resolves its pre-registered test. Whether the
+ * strategy built on it helped (the adaptation verdict) decides promotion and is not an input here.
+ */
+export const testOutcomeOf = (mechanism: 'supported' | 'unsupported' | 'inconclusive' | 'untested') =>
+  mechanism === 'supported' ? 'passed' : mechanism === 'unsupported' ? 'failed' : 'inconclusive';
+
 export class StaleBeliefError extends Error {
   constructor() {
     super('Belief revision is not the current head of its lineage');

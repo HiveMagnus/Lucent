@@ -128,7 +128,7 @@ export function episode(j: Journal, run: string, after = 0) {
   const linked = new Set(edges.map((e) => e.from));
   const page = events.map((e) => ({
     ...e,
-    data: ['resolution', 'observation', 'response'].includes(e.kind) ? { digest: digest(e.data) } : e.data,
+    data: ['resolution', 'repeat_resolution', 'observation', 'response'].includes(e.kind) ? { digest: digest(e.data) } : e.data,
   }));
   return {
     schema: 'lucent-episode/1',

@@ -41,7 +41,7 @@ import {
 import { hypothesisSchema, modeSchema, type Strategy } from './engine.js';
 import { flushProjections, isInputShapeError, type ProjectionEntry } from './projection.js';
 import { ConflictError, Journal, reviewStatusSchema } from './journal.js';
-import { Beliefs, StaleBeliefError, beliefStatusSchema } from './beliefs.js';
+import { Beliefs, StaleBeliefError, beliefStatusSchema, testOutcomeOf } from './beliefs.js';
 import { authoredStrategySchema, screenVersion, submitStrategy, type ScreenInfer } from './screen.js';
 import { futureDatePacket, scoreFutureDate } from './challenge.js';
 import { lucentCommand } from './cli.js';
@@ -1382,7 +1382,7 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
                     : null;
                 }
                 if (!selfModel.scopes.includes('source-packets')) return null;
-                // Pre-register the test before any held-out trial so its outcome can validate or refute the belief.
+                // Pre-register the test before any held-out trial. The study's mechanism verdict resolves it.
                 const proposed = selfModel.propose({
                   owner,
                   scope: 'source-packets',
@@ -1425,12 +1425,9 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
               },
             });
             signal.throwIfAborted();
-            const outcome =
-              result.result.status === 'supported'
-                ? 'passed'
-                : result.result.status === 'unsupported'
-                  ? 'failed'
-                  : 'inconclusive';
+            // The belief is an explanation, so its test is the mechanism verdict. Whether the strategy helped
+            // (the adaptation verdict) decides promotion only and never validates or refutes the belief.
+            const outcome = testOutcomeOf(result.verdicts.mechanism);
             const activated = db.db.transaction(() => {
               const registered = belief as { revision: string; lineage: string } | null;
               const resolved = registered
@@ -1473,6 +1470,7 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
                     : [],
                 study: suite,
                 assessment: result.result.status,
+                verdicts: result.verdicts,
                 testOutcome: outcome,
                 counts: result.result.counts,
                 activeRevision: db.state().active,
@@ -1490,6 +1488,8 @@ export default function lucent(options: LucentOptions = {}): CognitivePlugin {
               hypothesis: result.hypothesis,
               authored: result.authored,
               result: result.result,
+              verdicts: result.verdicts,
+              mechanism: result.mechanism,
               testOutcome: outcome,
               activated,
               models: result.models,
